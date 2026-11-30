@@ -261,110 +261,187 @@ export class DomainRenderer {
   private renderUnlimitedVoidBg(ctx: CanvasRenderingContext2D, width: number, height: number, time: number): void {
     const cx = width / 2;
     const cy = height / 2;
+
+    // Deep cosmic space gradient
     const grad = ctx.createRadialGradient(cx, cy, 20, cx, cy, Math.max(width, height) * 0.85);
-    grad.addColorStop(0, '#040d21');
-    grad.addColorStop(0.35, '#020612');
-    grad.addColorStop(0.7, '#02040a');
-    grad.addColorStop(1, '#000103');
+    grad.addColorStop(0, '#0a1d3d');
+    grad.addColorStop(0.25, '#040d21');
+    grad.addColorStop(0.55, '#020612');
+    grad.addColorStop(0.85, '#010207');
+    grad.addColorStop(1, '#000002');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
 
     ctx.save();
     ctx.translate(cx, cy);
-    const starCount = 55;
+
+    // Relativistic star streaks warping toward event horizon
+    const starCount = 64;
     for (let i = 0; i < starCount; i++) {
-      const angle = (i / starCount) * Math.PI * 2 + time * 0.04;
-      const speed = ((i * 137.5) % 1) * 0.8 + 0.2;
-      const dist = ((time * speed * 220 + i * 25) % (Math.max(width, height) * 0.65)) + 30;
-      const len = dist * 0.08;
-      ctx.strokeStyle = i % 2 === 0 ? 'rgba(56, 189, 248, 0.45)' : 'rgba(255, 255, 255, 0.65)';
-      ctx.lineWidth = 1.2;
+      const angle = (i / starCount) * Math.PI * 2 + time * 0.05;
+      const speed = ((i * 137.5) % 1) * 0.85 + 0.25;
+      const dist = ((time * speed * 240 + i * 28) % (Math.max(width, height) * 0.68)) + 35;
+      const len = dist * 0.12;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(56, 189, 248, 0.65)' : 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = i % 3 === 0 ? 2 : 1.2;
       ctx.beginPath();
       ctx.moveTo(Math.cos(angle) * dist, Math.sin(angle) * dist);
       ctx.lineTo(Math.cos(angle) * (dist + len), Math.sin(angle) * (dist + len));
       ctx.stroke();
     }
 
+    // Shimmering dimensional gravity rings (event horizon)
     const ringCount = 5;
     for (let r = 1; r <= ringCount; r++) {
-      const baseRadius = r * (Math.min(width, height) * 0.095);
-      const pulse = Math.sin(time * 2.5 + r * 0.7) * 8;
+      const baseRadius = r * (Math.min(width, height) * 0.098);
+      const pulse = Math.sin(time * 3 + r * 0.8) * 9;
       const radius = baseRadius + pulse;
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      // Glowing outer halo
       ctx.beginPath();
       ctx.arc(0, 0, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = r % 2 === 0 ? 'rgba(56, 189, 248, 0.6)' : 'rgba(255, 255, 255, 0.75)';
-      ctx.lineWidth = r === 2 || r === 4 ? 2.5 : 1.2;
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 18;
+      ctx.strokeStyle = r % 2 === 0 ? 'rgba(56, 189, 248, 0.4)' : 'rgba(129, 140, 248, 0.35)';
+      ctx.lineWidth = r === 2 || r === 4 ? 4 : 2;
       ctx.stroke();
+
+      // Sharp inner bright core
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.restore();
     }
+
+    // Rotating 4D Crystalline Tesseract Wireframe in the cosmos
+    ctx.save();
+    ctx.rotate(time * 0.35);
+    const boxSize = Math.min(width, height) * 0.14;
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(-boxSize, -boxSize, boxSize * 2, boxSize * 2);
+    ctx.rotate(Math.PI / 4 + time * 0.2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.strokeRect(-boxSize * 0.7, -boxSize * 0.7, boxSize * 1.4, boxSize * 1.4);
+    ctx.restore();
+
     ctx.restore();
   }
 
-  private renderUnlimitedVoidFg(ctx: CanvasRenderingContext2D, width: number, height: number, _time: number): void {
+  private renderUnlimitedVoidFg(ctx: CanvasRenderingContext2D, width: number, height: number, time: number): void {
     const cx = width / 2;
     const cy = height / 2;
-    const aura = ctx.createRadialGradient(cx, cy, 50, cx, cy, Math.min(width, height) * 0.55);
-    aura.addColorStop(0, 'rgba(56, 189, 248, 0.08)');
-    aura.addColorStop(0.6, 'rgba(99, 102, 241, 0.04)');
+    // Volumetric pulsing cosmic aura
+    const aura = ctx.createRadialGradient(cx, cy, 30, cx, cy, Math.min(width, height) * 0.6);
+    const pulse = Math.sin(time * 2.5) * 0.03;
+    aura.addColorStop(0, `rgba(56, 189, 248, ${0.12 + pulse})`);
+    aura.addColorStop(0.5, 'rgba(99, 102, 241, 0.06)');
     aura.addColorStop(1, 'transparent');
     ctx.fillStyle = aura;
     ctx.fillRect(0, 0, width, height);
   }
 
   // 2. MALEVOLENT SHRINE
-  private renderMalevolentShrineBg(ctx: CanvasRenderingContext2D, width: number, height: number, _time: number): void {
-    const sky = ctx.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#1a0305');
-    sky.addColorStop(0.4, '#450a0a');
-    sky.addColorStop(0.8, '#7f1d1d');
-    sky.addColorStop(1, '#2d0607');
+  private renderMalevolentShrineBg(ctx: CanvasRenderingContext2D, width: number, height: number, time: number): void {
+    // Stormy blood-crimson sky gradient with dynamic ambient lighting
+    const sky = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.32,
+      20,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.85
+    );
+    sky.addColorStop(0, '#5a0a0d');
+    sky.addColorStop(0.35, '#3b0608');
+    sky.addColorStop(0.7, '#1a0204');
+    sky.addColorStop(1, '#080102');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, width, height);
 
+    // Eerie Colossal Blood Moon with dual radiant corona
     const moonX = width * 0.5;
     const moonY = height * 0.32;
-    const moonRadius = Math.min(width, height) * 0.18;
-    const moonGrad = ctx.createRadialGradient(moonX, moonY, moonRadius * 0.2, moonX, moonY, moonRadius);
-    moonGrad.addColorStop(0, '#fecaca');
-    moonGrad.addColorStop(0.6, '#dc2626');
-    moonGrad.addColorStop(1, '#7f1d1d');
+    const moonRadius = Math.min(width, height) * 0.2;
+
     ctx.save();
-    ctx.shadowColor = '#ef4444';
-    ctx.shadowBlur = 35;
+    ctx.globalCompositeOperation = 'lighter';
+    // Outer atmospheric glow
+    const moonAura = ctx.createRadialGradient(moonX, moonY, moonRadius * 0.6, moonX, moonY, moonRadius * 1.8);
+    moonAura.addColorStop(0, 'rgba(239, 68, 68, 0.45)');
+    moonAura.addColorStop(0.5, 'rgba(185, 28, 28, 0.2)');
+    moonAura.addColorStop(1, 'transparent');
+    ctx.fillStyle = moonAura;
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, moonRadius * 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Solid Blood Moon disk with crater texture gradient
+    const moonGrad = ctx.createRadialGradient(moonX - moonRadius * 0.25, moonY - moonRadius * 0.25, 10, moonX, moonY, moonRadius);
+    moonGrad.addColorStop(0, '#fca5a5');
+    moonGrad.addColorStop(0.5, '#dc2626');
+    moonGrad.addColorStop(0.85, '#991b1b');
+    moonGrad.addColorStop(1, '#450a0a');
     ctx.fillStyle = moonGrad;
     ctx.beginPath();
     ctx.arc(moonX, moonY, moonRadius, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
 
+    // Silhouette: Multi-Tiered Weathered Demonic Torii Gate & Skull Mountain
     ctx.save();
-    ctx.fillStyle = '#0a0102';
-    const shrineBaseY = height * 0.72;
-    const shrineWidth = Math.min(width, 700);
+    ctx.fillStyle = '#060102';
+    const shrineBaseY = height * 0.74;
+    const shrineWidth = Math.min(width * 0.9, 720);
     const shrineLeft = width / 2 - shrineWidth / 2;
 
-    ctx.fillRect(shrineLeft + shrineWidth * 0.18, height * 0.25, 24, height * 0.55);
-    ctx.fillRect(shrineLeft + shrineWidth * 0.82 - 24, height * 0.25, 24, height * 0.55);
+    // Dual Massive Pillar Columns
+    ctx.fillRect(shrineLeft + shrineWidth * 0.18, height * 0.22, 28, height * 0.58);
+    ctx.fillRect(shrineLeft + shrineWidth * 0.82 - 28, height * 0.22, 28, height * 0.58);
 
+    // Lower straight crossbeam (Nuki)
+    ctx.fillRect(shrineLeft + shrineWidth * 0.12, height * 0.32, shrineWidth * 0.76, 18);
+
+    // Upper Curved Grand Roof Eaves (Kasagi) with dramatic upward horn tips
     ctx.beginPath();
-    ctx.moveTo(shrineLeft + shrineWidth * 0.08, height * 0.28);
-    ctx.quadraticCurveTo(width / 2, height * 0.22, shrineLeft + shrineWidth * 0.92, height * 0.28);
-    ctx.lineTo(shrineLeft + shrineWidth * 0.94, height * 0.24);
-    ctx.quadraticCurveTo(width / 2, height * 0.18, shrineLeft + shrineWidth * 0.06, height * 0.24);
+    ctx.moveTo(shrineLeft + shrineWidth * 0.04, height * 0.25);
+    ctx.quadraticCurveTo(width / 2, height * 0.19, shrineLeft + shrineWidth * 0.96, height * 0.25);
+    ctx.lineTo(shrineLeft + shrineWidth * 0.98, height * 0.21);
+    ctx.quadraticCurveTo(width / 2, height * 0.14, shrineLeft + shrineWidth * 0.02, height * 0.21);
     ctx.closePath();
     ctx.fill();
 
+    // Central Demonic Shrine Roof Peak
     ctx.beginPath();
-    ctx.moveTo(width / 2 - 120, shrineBaseY);
-    ctx.lineTo(width / 2 - 90, height * 0.42);
-    ctx.quadraticCurveTo(width / 2 - 140, height * 0.32, width / 2 - 80, height * 0.35);
+    ctx.moveTo(width / 2 - 130, shrineBaseY);
+    ctx.lineTo(width / 2 - 100, height * 0.44);
+    ctx.quadraticCurveTo(width / 2 - 160, height * 0.32, width / 2 - 90, height * 0.35);
     ctx.lineTo(width / 2, height * 0.38);
-    ctx.quadraticCurveTo(width / 2 + 140, height * 0.32, width / 2 + 80, height * 0.35);
-    ctx.lineTo(width / 2 + 90, height * 0.42);
-    ctx.lineTo(width / 2 + 120, shrineBaseY);
+    ctx.quadraticCurveTo(width / 2 + 160, height * 0.32, width / 2 + 90, height * 0.35);
+    ctx.lineTo(width / 2 + 100, height * 0.44);
+    ctx.lineTo(width / 2 + 130, shrineBaseY);
     ctx.closePath();
     ctx.fill();
+
+    // Glowing Demonic Eyes in the dark altar base
+    ctx.save();
+    ctx.fillStyle = '#ef4444';
+    const eyeY = height * 0.48;
+    for (let e = -2; e <= 2; e++) {
+      if (e === 0) continue;
+      const ex = width / 2 + e * 45;
+      const eyeBlink = Math.sin(time * 3 + Math.abs(e)) > -0.7;
+      if (eyeBlink) {
+        ctx.beginPath();
+        ctx.ellipse(ex - 6, eyeY, 5, 2.5, -0.15, 0, Math.PI * 2);
+        ctx.ellipse(ex + 6, eyeY, 5, 2.5, 0.15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
     ctx.restore();
   }
 
@@ -373,13 +450,27 @@ export class DomainRenderer {
     for (const slash of this.slashes) {
       const alpha = slash.life / slash.maxLife;
       ctx.globalAlpha = alpha;
-      ctx.strokeStyle = slash.color;
-      ctx.lineWidth = 4 * alpha;
-      ctx.shadowColor = '#ef4444';
-      ctx.shadowBlur = 16;
+
+      // 1. Wide crimson blade shockwave
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 12 * alpha;
+      ctx.strokeStyle = '#991b1b';
+      ctx.globalAlpha = alpha * 0.55;
       ctx.beginPath();
       ctx.moveTo(slash.x1, slash.y1);
       ctx.lineTo(slash.x2, slash.y2);
+      ctx.stroke();
+      ctx.restore();
+
+      // 2. High-speed bright red blade wake
+      ctx.lineWidth = 5 * alpha;
+      ctx.strokeStyle = '#ef4444';
+      ctx.stroke();
+
+      // 3. Razor-sharp white-hot cutting edge (Cleave/Dismantle)
+      ctx.lineWidth = 2 * alpha;
+      ctx.strokeStyle = '#ffffff';
       ctx.stroke();
     }
     ctx.restore();
@@ -1068,38 +1159,48 @@ export class DomainRenderer {
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    // Active progress arc
+    // Active progress arc with fast GPU-accelerated additive glow
     const startAngle = -Math.PI / 2;
     const endAngle = startAngle + Math.PI * 2 * Math.min(1, chargeProgress);
 
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    // Outer luminous halo
     ctx.beginPath();
     ctx.arc(cx, cy, radius, startAngle, endAngle);
     ctx.strokeStyle = ringColor;
-    ctx.lineWidth = 6 + micLevel * 6;
+    ctx.lineWidth = 14 + micLevel * 8;
+    ctx.globalAlpha = 0.45;
     ctx.lineCap = 'round';
-    ctx.shadowColor = ringColor;
-    ctx.shadowBlur = 18;
     ctx.stroke();
+
+    // Sharp, bright energy arc
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAngle, endAngle);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3.5;
+    ctx.globalAlpha = 0.95;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
 
     // Inner orbiting cursed glyph circle
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(time * 2);
+    ctx.rotate(time * 2.4);
     ctx.setLineDash([8, 14]);
     ctx.beginPath();
-    ctx.arc(0, 0, radius - 14, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
-    ctx.lineWidth = 1.5;
+    ctx.arc(0, 0, Math.max(10, radius - 14), 0, Math.PI * 2);
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
 
     // Percentage Label
-    ctx.font = "bold 13px 'Space Grotesk', sans-serif";
+    ctx.font = "bold 14px 'Space Grotesk', sans-serif";
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = ringColor;
-    ctx.shadowBlur = 8;
     ctx.fillText(`${Math.round(chargeProgress * 100)}%`, cx, cy);
 
     ctx.restore();

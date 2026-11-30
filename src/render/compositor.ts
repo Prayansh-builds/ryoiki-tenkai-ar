@@ -101,7 +101,7 @@ export class Compositor {
     }
 
     const floatData = mask.getAsFloat32Array();
-    const pixelData = this.maskImageData.data;
+    const pixel32 = new Uint32Array(this.maskImageData.data.buffer);
 
     for (let y = 0; y < mh; y++) {
       const rowOffset = y * mw;
@@ -109,7 +109,7 @@ export class Compositor {
         const srcIdx = rowOffset + x;
         // Mirror horizontally to match mirrored camera
         const destX = mw - 1 - x;
-        const destIdx = (rowOffset + destX) * 4;
+        const destIdx = rowOffset + destX;
 
         let conf = floatData[srcIdx];
         if (invertMask) {
@@ -117,10 +117,8 @@ export class Compositor {
         }
 
         const alpha = Math.min(255, Math.max(0, (conf * 255) | 0));
-        pixelData[destIdx] = 255;
-        pixelData[destIdx + 1] = 255;
-        pixelData[destIdx + 2] = 255;
-        pixelData[destIdx + 3] = alpha;
+        // Little-endian 32-bit RGBA: (A << 24) | 0x00FFFFFF
+        pixel32[destIdx] = (alpha << 24) | 0x00ffffff;
       }
     }
 
@@ -209,12 +207,16 @@ export class Compositor {
         this.userCtx.drawImage(this.maskCanvas, 0, 0, width, height);
         this.userCtx.restore();
 
-        // Draw segmented user with subtle Domain-colored rim glow
+        // 1. Ethereal Cursed Energy Rim Aura behind user (GPU-accelerated, zero CPU blur)
         mainCtx.save();
-        mainCtx.shadowColor = getDomainRimColor(activeDomain);
-        mainCtx.shadowBlur = 18;
-        mainCtx.drawImage(this.userCanvas, 0, 0, width, height);
+        mainCtx.globalCompositeOperation = 'lighter';
+        mainCtx.globalAlpha = 0.35 + Math.sin(time * 4) * 0.12;
+        // Draw slightly dilated mask for soft energetic aura silhouette
+        mainCtx.drawImage(this.maskCanvas, -4, -4, width + 8, height + 8);
         mainCtx.restore();
+
+        // 2. Crisp, full-framerate segmented user (NO CPU shadowBlur!)
+        mainCtx.drawImage(this.userCanvas, 0, 0, width, height);
       } else if (isSimulationMode) {
         // Render sleek stylized cursed humanoid silhouette
         this.renderSimulationSilhouette(mainCtx, width, height, activeDomain, time);
@@ -276,6 +278,21 @@ export class Compositor {
         micLevel,
         time
       );
+    }
+
+    // LAYER 4: Dynamic Cinematic Vignette & Ambient Lighting
+    if (isDomainActive) {
+      mainCtx.save();
+      const cx = width / 2;
+      const cy = height * 0.45;
+      const maxR = Math.max(width, height) * 0.72;
+      const vig = mainCtx.createRadialGradient(cx, cy, maxR * 0.32, cx, cy, maxR);
+      vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      vig.addColorStop(0.68, 'rgba(0, 0, 0, 0.22)');
+      vig.addColorStop(1, 'rgba(2, 3, 7, 0.78)');
+      mainCtx.fillStyle = vig;
+      mainCtx.fillRect(0, 0, width, height);
+      mainCtx.restore();
     }
 
     mainCtx.restore();
@@ -348,8 +365,6 @@ export class Compositor {
       // Draw Connections
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.lineWidth = 2;
-      ctx.shadowColor = glowColor;
-      ctx.shadowBlur = 8;
 
       for (const [i, j] of HAND_CONNECTIONS) {
         if (!hand[i] || !hand[j]) continue;
@@ -359,18 +374,30 @@ export class Compositor {
         ctx.stroke();
       }
 
-      // Draw Joint Dots
+      // Draw Joint Dots with fast GPU-accelerated double pass (no slow shadowBlur)
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
       for (let k = 0; k < hand.length; k++) {
         const pt = hand[k];
         const isTip = k === 4 || k === 8 || k === 12 || k === 16 || k === 20;
+        const px = pt.x * width;
+        const py = pt.y * height;
 
+        // Outer glow
         ctx.beginPath();
-        ctx.arc(pt.x * width, pt.y * height, isTip ? 4.5 : 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = glowColor;
+        ctx.globalAlpha = 0.55;
+        ctx.arc(px, py, isTip ? 8 : 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Inner bright node
+        ctx.beginPath();
         ctx.fillStyle = isTip ? '#ffffff' : glowColor;
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = isTip ? 12 : 6;
+        ctx.globalAlpha = 0.95;
+        ctx.arc(px, py, isTip ? 4 : 2.5, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
     }
 
     ctx.restore();

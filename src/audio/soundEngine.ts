@@ -127,14 +127,19 @@ export class SoundEngine {
 
   /**
    * Initializes Microphone AnalyserNode for vocal volume tracking and vocal peaks.
+   * Can accept an existing MediaStream with audio tracks to avoid redundant getUserMedia calls.
    */
-  public async initMicrophone(): Promise<boolean> {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return false;
-    }
-
+  public async initMicrophone(existingStream?: MediaStream | null): Promise<boolean> {
     try {
-      this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      if (existingStream && existingStream.getAudioTracks().length > 0) {
+        this.micStream = existingStream;
+      } else {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          return false;
+        }
+        this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      }
+
       await this.unlock();
       if (!this.audioCtx) return false;
 

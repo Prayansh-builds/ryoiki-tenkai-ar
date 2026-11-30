@@ -80,8 +80,10 @@ export const App: React.FC = () => {
     if (!canvas || !video) return;
 
     const resizeCanvas = () => {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
+      // Cap renderer/canvas pixelRatio to 1.5 to prevent high-DPI fill-rate lag
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(window.innerWidth * dpr);
+      canvas.height = Math.round(window.innerHeight * dpr);
     };
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);

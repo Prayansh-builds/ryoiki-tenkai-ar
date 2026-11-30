@@ -1,4 +1,4 @@
-import { CustomSign, DomainId, EngineSnapshot, HandLandmarks } from '../types/domain';
+import { CustomSign, DOMAIN_METADATA, DomainId, EngineSnapshot, HandLandmarks } from '../types/domain';
 import { soundEngine, SoundEngine } from '../audio/soundEngine';
 import { VoiceAction, VoiceCommandsController } from '../audio/voiceCommands';
 import { Compositor } from '../render/compositor';
@@ -38,10 +38,6 @@ export class ArEngine {
   private currentFps = 60;
   private lastFpsCalcTime = 0;
 
-  // FPS protection
-  private lowFpsDuration = 0;
-  private reducedSegmentationRate = false;
-
   // React state throttling (~10 Hz)
   private lastSnapshotTime = 0;
   private readonly SNAPSHOT_INTERVAL_MS = 100;
@@ -76,6 +72,7 @@ export class ArEngine {
   // Hand tracking history for velocity calculation
   private prevHandTips: { x: number; y: number }[] = [];
   private latestHands: HandLandmarks[] = [];
+  private isVisionProcessing = false;
 
   constructor(options: ArEngineOptions) {
     this.canvas = options.canvas;
@@ -119,10 +116,12 @@ export class ArEngine {
     try {
       await this.vision.initialize();
       await this.setupCamera();
-      const micOk = await this.sound.initMicrophone();
-      this.micActive = micOk;
+      if (!this.micActive) {
+        const micOk = await this.sound.initMicrophone();
+        this.micActive = micOk;
+      }
     } catch (err) {
-      console.warn('Camera / vision init failed, falling back to Simulation Mode:', err);
+      console.warn('Vision init failed, falling back to Simulation Mode:', err);
       this.simulationMode = true;
       this.cameraReady = false;
     }
@@ -135,31 +134,42 @@ export class ArEngine {
       return;
     }
 
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          facingMode: 'user',
-        },
-        audio: false,
-      });
+      // 1. Try simplified unified video + audio request (laptop-friendly)
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch {
+      try {
+        // 2. Fallback to video-only if audio/microphone is blocked or unavailable
+        stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      } catch (camErr) {
+        console.warn('Webcam permission denied or unavailable:', camErr);
+        this.cameraReady = false;
+        this.simulationMode = true;
+        return;
+      }
+    }
 
-      this.video.srcObject = stream;
-      await new Promise<void>((resolve) => {
-        this.video.onloadedmetadata = () => {
-          this.video.play();
-          resolve();
-        };
-      });
-
-      this.cameraReady = true;
-      this.simulationMode = false;
-    } catch (camErr) {
-      console.warn('Webcam permission denied or unavailable:', camErr);
+    if (!stream) {
       this.cameraReady = false;
       this.simulationMode = true;
+      return;
     }
+
+    this.video.srcObject = stream;
+    await new Promise<void>((resolve) => {
+      this.video.onloadedmetadata = () => {
+        this.video.play().catch(() => {});
+        resolve();
+      };
+    });
+
+    this.cameraReady = true;
+    this.simulationMode = false;
+
+    // Use existing audio track directly if present
+    const micOk = await this.sound.initMicrophone(stream);
+    this.micActive = micOk;
   }
 
   public start(): void {
@@ -199,16 +209,24 @@ export class ArEngine {
     this.lastBlackFlashTriggerTime = now;
 
     this.isBlackFlash = true;
-    this.blackFlashTimer = 0.45;
-    this.domainRenderer.triggerScreenShake(26);
+    this.blackFlashTimer = 0.55;
+    this.domainRenderer.triggerScreenShake(32);
     this.sound.playBlackFlash();
 
-    // Emit radial Black Flash lightning sparks
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
-    for (let b = 0; b < 6; b++) {
-      const angle = (b * Math.PI) / 3 + (Math.random() - 0.5) * 0.4;
-      const dist = 160 + Math.random() * 220;
+
+    // Expanding dark-red & crimson distortion shockwave rings
+    this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.72, '#dc2626');
+    this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.45, '#000000');
+    setTimeout(() => {
+      this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.58, '#ef4444');
+    }, 80);
+
+    // Radial Black Flash jagged branching lightning strikes
+    for (let b = 0; b < 10; b++) {
+      const angle = (b * Math.PI * 2) / 10 + (Math.random() - 0.5) * 0.35;
+      const dist = 220 + Math.random() * 380;
       this.particles.emitBlackFlashLightning(
         cx,
         cy,
@@ -300,45 +318,25 @@ export class ArEngine {
     const dt = Math.min((now - this.lastFrameTime) / 1000, 0.1);
     this.lastFrameTime = now;
 
-    // 1. FPS Calculation & Protection
+    // 1. FPS Calculation
     this.frameCount++;
     if (now - this.lastFpsCalcTime >= 500) {
       this.currentFps = (this.frameCount * 1000) / (now - this.lastFpsCalcTime);
       this.frameCount = 0;
       this.lastFpsCalcTime = now;
-
-      if (this.currentFps < 22) {
-        this.lowFpsDuration += 0.5;
-        if (this.lowFpsDuration >= 2.0) {
-          this.reducedSegmentationRate = true;
-        }
-      } else if (this.currentFps >= 30) {
-        this.lowFpsDuration = 0;
-        this.reducedSegmentationRate = false;
-      }
     }
 
     // 2. Poll Audio / Mic Metrics
     this.micLevel = this.sound.updateVocalMetrics();
 
-    // 3. Vision Detection & Segmentation
-    let hands: HandLandmarks[] = [];
-    const width = this.canvas.width;
-    const height = this.canvas.height;
-
+    // 3. Vision Detection & Segmentation (Decoupled & Asynchronous outside rAF)
     if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2) {
       this.compositor.updateWebcamFrame(this.video);
-      hands = this.vision.detectHands(this.video, now);
-      this.latestHands = hands;
-
-      const shouldSegment = !this.reducedSegmentationRate || (this.frameCount % 2 === 0);
-      if (shouldSegment) {
-        const segResult = this.vision.segment(this.video, now);
-        if (segResult && segResult.confidenceMasks && segResult.confidenceMasks.length > 0) {
-          this.compositor.updateSegmentationMask(segResult.confidenceMasks[0], this.invertMask);
-        }
-      }
+      this.triggerAsyncVision();
     }
+    const hands = this.latestHands;
+    const width = this.canvas.width;
+    const height = this.canvas.height;
 
     // 4. Two-Player Domain Clash Evaluation
     this.evaluateTwoPlayerClash(hands);
@@ -450,6 +448,38 @@ export class ArEngine {
     }
   }
 
+  /**
+   * Asynchronous decoupled vision detection loop.
+   * Runs outside requestAnimationFrame so rendering stays pinned at 60 FPS.
+   */
+  private triggerAsyncVision(): void {
+    if (this.isVisionProcessing || !this.cameraReady || this.simulationMode || this.video.readyState < 2) {
+      return;
+    }
+    this.isVisionProcessing = true;
+
+    setTimeout(() => {
+      try {
+        if (!this.isRunning || this.video.readyState < 2) return;
+        const vNow = performance.now();
+
+        // 1. Hand tracking
+        const hands = this.vision.detectHands(this.video, vNow);
+        this.latestHands = hands;
+
+        // 2. Selfie segmentation
+        const segResult = this.vision.segment(this.video, vNow);
+        if (segResult?.confidenceMasks && segResult.confidenceMasks.length > 0) {
+          this.compositor.updateSegmentationMask(segResult.confidenceMasks[0], this.invertMask);
+        }
+      } catch (err) {
+        console.warn('Async vision detection error:', err);
+      } finally {
+        this.isVisionProcessing = false;
+      }
+    }, 0);
+  }
+
   private updateFingertipPhysics(
     hands: HandLandmarks[],
     width: number,
@@ -484,9 +514,28 @@ export class ArEngine {
           fastestPoint = cur;
         }
 
-        if (speed > 8) {
-          this.particles.emitFingertipTrail(cur.x, cur.y, vx, vy);
+        if (speed > 5) {
+          const meta = DOMAIN_METADATA[activeDomain];
+          const color = activeDomain !== 'NONE' ? meta.accentColor : '#38bdf8';
+          const glow = activeDomain !== 'NONE' ? `${meta.accentColor}88` : '#4338ca';
+          this.particles.emitFingertipTrail(cur.x, cur.y, vx, vy, color, glow);
         }
+      }
+
+      // Continuous rising cursed energy flame wisps from hands when charging or active
+      if ((chargeProgress > 0.05 || activeDomain !== 'NONE') && currentTips.length > 0 && Math.random() < 0.65) {
+        const randomTip = currentTips[Math.floor(Math.random() * currentTips.length)];
+        const targetD = activeDomain !== 'NONE' ? activeDomain : 'UNLIMITED_VOID';
+        const meta = DOMAIN_METADATA[targetD];
+        const color = meta ? meta.accentColor : '#38bdf8';
+        this.particles.emitFingertipTrail(
+          randomTip.x,
+          randomTip.y,
+          (Math.random() - 0.5) * 6,
+          -(Math.random() * 8 + 4),
+          color,
+          '#1e1b4b'
+        );
       }
 
       if (maxVelocity > 65 && (chargeProgress > 0.5 || activeDomain !== 'NONE') && fastestPoint) {
