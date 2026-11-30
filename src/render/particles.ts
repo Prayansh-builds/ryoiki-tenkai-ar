@@ -74,6 +74,7 @@ export class ParticleSystem {
   public static readonly MAX_PARTICLES = 500;
   private readonly pool: Particle[] = [];
   private activeCount = 0;
+  private maxAllowedParticles = ParticleSystem.MAX_PARTICLES;
 
   constructor() {
     for (let i = 0; i < ParticleSystem.MAX_PARTICLES; i++) {
@@ -82,6 +83,7 @@ export class ParticleSystem {
   }
 
   private acquire(): Particle | null {
+    if (this.activeCount >= this.maxAllowedParticles) return null;
     for (let i = 0; i < ParticleSystem.MAX_PARTICLES; i++) {
       if (!this.pool[i].active) {
         this.pool[i].active = true;
@@ -90,6 +92,23 @@ export class ParticleSystem {
       }
     }
     return null;
+  }
+
+  /**
+   * Halves the active particle budget and culls excess active particles (used by FPS watchdog).
+   */
+  public halveParticleBudget(): void {
+    this.maxAllowedParticles = Math.max(40, Math.floor(this.maxAllowedParticles / 2));
+    let kept = 0;
+    for (let i = 0; i < ParticleSystem.MAX_PARTICLES; i++) {
+      if (this.pool[i].active) {
+        kept++;
+        if (kept > this.maxAllowedParticles) {
+          this.pool[i].reset();
+          this.activeCount = Math.max(0, this.activeCount - 1);
+        }
+      }
+    }
   }
 
   public getActiveCount(): number {

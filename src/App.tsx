@@ -83,21 +83,19 @@ export const App: React.FC = () => {
     if (!canvas || !video) return;
 
     const resizeCanvas = () => {
-      // On mobile: lock DPR to 1.0 and cap max canvas dimension at 720px preserving aspect ratio
       const isMobile =
         window.innerWidth < 768 ||
         navigator.maxTouchPoints > 0 ||
         /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-      const dpr = isMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       let w = Math.round(window.innerWidth * dpr);
       let h = Math.round(window.innerHeight * dpr);
-      if (isMobile) {
-        const maxDim = Math.max(w, h);
-        if (maxDim > 720) {
-          const scale = 720 / maxDim;
-          w = Math.round(w * scale);
-          h = Math.round(h * scale);
-        }
+      const maxDim = isMobile ? 720 : 1280;
+      const largest = Math.max(w, h);
+      if (largest > maxDim) {
+        const scale = maxDim / largest;
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
       }
       canvas.width = w;
       canvas.height = h;
