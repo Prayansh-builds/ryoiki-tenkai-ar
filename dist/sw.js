@@ -56,7 +56,8 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
           if (response.ok) {
-            caches.open(CACHE_NAME).then((c) => c.put(request, response.clone()));
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(request, responseToCache));
           }
           return response;
         });
@@ -71,7 +72,8 @@ self.addEventListener('fetch', (event) => {
       fetch(request)
         .then((response) => {
           if (response.ok) {
-            caches.open(CACHE_NAME).then((c) => c.put(request, response.clone()));
+            const responseToCache = response.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(request, responseToCache));
           }
           return response;
         })
@@ -85,7 +87,8 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       const networkFetch = fetch(request).then((response) => {
         if (response.ok) {
-          caches.open(CACHE_NAME).then((c) => c.put(request, response.clone()));
+          const responseToCache = response.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(request, responseToCache));
         }
         return response;
       });
