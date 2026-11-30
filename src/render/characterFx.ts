@@ -390,3 +390,172 @@ export function drawCharacterFaceFx(
 
   ctx.restore();
 }
+
+function traceSmoothClosedPath(
+  ctx: CanvasRenderingContext2D,
+  pts: { x: number; y: number }[]
+): void {
+  if (pts.length < 3) return;
+  ctx.beginPath();
+  const last = pts[pts.length - 1];
+  const first = pts[0];
+  ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+  for (let i = 0; i < pts.length; i++) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % pts.length];
+    const mx = (curr.x + next.x) * 0.5;
+    const my = (curr.y + next.y) * 0.5;
+    ctx.quadraticCurveTo(curr.x, curr.y, mx, my);
+  }
+  ctx.closePath();
+}
+
+/**
+ * Draws Gojo's iconic matte-black blindfold wrapped smoothly across the upper face
+ * with 3D cylindrical fabric shading, cheek drop-shadow, and diffused Six Eyes glow.
+ */
+export function drawGojoBlindfold(
+  ctx: CanvasRenderingContext2D,
+  face: FaceData,
+  mapPt: MapPointFn,
+  time: number
+): void {
+  const lms = face.landmarks;
+  if (!lms || lms.length < 468) return;
+
+  const p234 = mapPt(lms[234].x, lms[234].y);
+  const p454 = mapPt(lms[454].x, lms[454].y);
+  const faceW = Math.hypot(p454.x - p234.x, p454.y - p234.y);
+  if (faceW < 20) return;
+
+  const unit = faceW * 0.01;
+
+  // Top edge: left temple [127], brow ridge [70, 151/9/10, 300], right temple [356]
+  const p127 = mapPt(lms[127].x, lms[127].y);
+  const p70 = mapPt(lms[70].x, lms[70].y);
+  const p10 = mapPt(lms[10].x, lms[10].y);
+  const p151 = mapPt(lms[151].x, lms[151].y);
+  const p9 = mapPt(lms[9].x, lms[9].y);
+  const p300 = mapPt(lms[300].x, lms[300].y);
+  const p356 = mapPt(lms[356].x, lms[356].y);
+
+  // Mid-forehead / upper brow anchor blending [10, 151, 9]
+  const topCenter = {
+    x: p151.x * 0.65 + p10.x * 0.2 + p9.x * 0.15,
+    y: p151.y * 0.65 + p10.y * 0.2 + p9.y * 0.15,
+  };
+
+  // Bottom edge: right temple [454, 323], upper cheek [347], nose bridge [6, 197], upper cheek [118], left temple [93, 234]
+  const p323 = mapPt(lms[323].x, lms[323].y);
+  const p347 = mapPt(lms[347].x, lms[347].y);
+  const p6 = mapPt(lms[6].x, lms[6].y);
+  const p197 = mapPt(lms[197].x, lms[197].y);
+  const p118 = mapPt(lms[118].x, lms[118].y);
+  const p93 = mapPt(lms[93].x, lms[93].y);
+
+  const bridgeBottom = {
+    x: p6.x * 0.3 + p197.x * 0.7,
+    y: p6.y * 0.3 + p197.y * 0.7,
+  };
+
+  const contour = [
+    p127,
+    p70,
+    topCenter,
+    p300,
+    p356,
+    p454,
+    p323,
+    p347,
+    bridgeBottom,
+    p118,
+    p93,
+    p234,
+  ];
+
+  ctx.save();
+
+  // 1. Matte-black blindfold base with 3D cylindrical fabric gradient + soft cheek drop-shadow
+  traceSmoothClosedPath(ctx, contour);
+  const fabricGrad = ctx.createLinearGradient(p234.x, p234.y, p454.x, p454.y);
+  fabricGrad.addColorStop(0, '#030307');
+  fabricGrad.addColorStop(0.22, '#0b0c13');
+  fabricGrad.addColorStop(0.5, '#1d1f2c');
+  fabricGrad.addColorStop(0.78, '#0b0c13');
+  fabricGrad.addColorStop(1, '#030307');
+
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.68)';
+  ctx.shadowBlur = unit * 4.5;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = unit * 2.2;
+  ctx.fillStyle = fabricGrad;
+  ctx.fill();
+
+  // Reset shadow for interior details
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  // Clip interior fabric sheen and Six Eyes luminescence to the blindfold
+  traceSmoothClosedPath(ctx, contour);
+  ctx.clip();
+
+  // 2. Subtle cylindrical cloth sheen across the nose bridge
+  ctx.globalCompositeOperation = 'screen';
+  const sheenGrad = ctx.createLinearGradient(
+    topCenter.x,
+    topCenter.y,
+    bridgeBottom.x,
+    bridgeBottom.y
+  );
+  sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0.02)');
+  sheenGrad.addColorStop(0.45, 'rgba(226, 232, 240, 0.08)');
+  sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0.01)');
+  ctx.fillStyle = sheenGrad;
+  ctx.fillRect(
+    Math.min(p234.x, p454.x) - faceW * 0.1,
+    Math.min(topCenter.y, p127.y, p356.y) - faceW * 0.1,
+    faceW * 1.2,
+    faceW * 0.8
+  );
+
+  // 3. Soft, diffused cyan Six Eyes luminescence bleeding gently through the fabric over both pupils
+  const pulse = 0.85 + 0.15 * Math.sin(time * 3.5);
+  const leftPupil =
+    lms.length >= 478
+      ? mapPt(lms[473].x, lms[473].y)
+      : mapPt(
+          (lms[362].x + lms[263].x) * 0.5,
+          (lms[362].y + lms[263].y) * 0.5
+        );
+  const rightPupil =
+    lms.length >= 478
+      ? mapPt(lms[468].x, lms[468].y)
+      : mapPt(
+          (lms[33].x + lms[133].x) * 0.5,
+          (lms[33].y + lms[133].y) * 0.5
+        );
+
+  const glowRadius = faceW * 0.15;
+  for (const pupil of [leftPupil, rightPupil]) {
+    const eyeGlow = ctx.createRadialGradient(
+      pupil.x,
+      pupil.y,
+      glowRadius * 0.08,
+      pupil.x,
+      pupil.y,
+      glowRadius
+    );
+    eyeGlow.addColorStop(0, `rgba(224, 242, 254, ${(0.55 * pulse).toFixed(3)})`);
+    eyeGlow.addColorStop(0.28, `rgba(56, 189, 248, ${(0.42 * pulse).toFixed(3)})`);
+    eyeGlow.addColorStop(0.62, `rgba(14, 165, 233, ${(0.15 * pulse).toFixed(3)})`);
+    eyeGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+
+    ctx.fillStyle = eyeGlow;
+    ctx.beginPath();
+    ctx.arc(pupil.x, pupil.y, glowRadius, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}

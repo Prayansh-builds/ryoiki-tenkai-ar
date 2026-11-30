@@ -10,7 +10,7 @@ import {
 import { domainVoiceMixer } from '../audio/domainVoice';
 import { soundEngine, SoundEngine } from '../audio/soundEngine';
 import { VoiceAction, VoiceCommandsController } from '../audio/voiceCommands';
-import { drawCharacterFaceFx, drawEyeGlow } from '../render/characterFx';
+import { drawCharacterFaceFx, drawEyeGlow, drawGojoBlindfold } from '../render/characterFx';
 import { DomainRenderer } from '../render/domains';
 import { ParticleSystem } from '../render/particles';
 import { evaluateAllGestures, GestureHysteresisEngine } from '../vision/gestures';
@@ -46,6 +46,7 @@ export class ArEngine {
   private readonly maskCanvas: HTMLCanvasElement;
   private readonly maskCtx: CanvasRenderingContext2D;
   private maskImageData: ImageData | null = null;
+  private smoothedMask: Float32Array | null = null;
   private hasValidMask = false;
 
   private readonly personCanvas: HTMLCanvasElement;
@@ -88,6 +89,7 @@ export class ArEngine {
   // Quality & Face FX Controls (Face FX OFF by default in standby)
   private cinematicQuality: CinematicQuality = 'BALANCED';
   private faceMorphEnabled = false;
+  private gojoBlindfoldEnabled = true;
 
   // Round-robin AI scheduler (max 20 FPS = 50ms total, 1 model per tick, guarded by isInferring)
   private readonly isMobile: boolean;
@@ -330,6 +332,12 @@ export class ArEngine {
     return this.faceMorphEnabled;
   }
 
+  public toggleGojoBlindfold(): boolean {
+    this.gojoBlindfoldEnabled = !this.gojoBlindfoldEnabled;
+    this.pushSnapshot(true);
+    return this.gojoBlindfoldEnabled;
+  }
+
   public triggerDomainByVoice(domainId: DomainId): void {
     this.unlockAudio();
     this.activateDomain(domainId);
@@ -340,6 +348,9 @@ export class ArEngine {
     this.particles.clear();
     this.hysteresis.setActiveDomain(domain);
     this.prevActiveDomain = domain;
+    if (domain === 'UNLIMITED_VOID') {
+      this.gojoBlindfoldEnabled = true;
+    }
     if (domain !== 'NONE') {
       this.domainRenderer.triggerScreenShake(18);
       this.sound.playDomainSoundscape(domain);
@@ -499,33 +510,69 @@ export class ArEngine {
   }
 
   /**
-   * Writes the segmented person mask into the offscreen maskCanvas with smoothstep feathering
-   * and horizontal mirroring so it matches the mirrored video feed.
+   * Writes the segmented person mask into the offscreen maskCanvas with temporal EMA smoothing,
+   * soft edge erosion, smoothstep feathering, and horizontal mirroring to match the mirrored video feed.
    */
   private updateMaskCanvas(seg: PersonMaskOutput): void {
     const { width, height, mask } = seg;
+    const totalPixels = width * height;
     if (this.maskCanvas.width !== width || this.maskCanvas.height !== height) {
       this.maskCanvas.width = width;
       this.maskCanvas.height = height;
       this.maskImageData = this.maskCtx.createImageData(width, height);
+      this.smoothedMask = new Float32Array(totalPixels);
+      for (let i = 0; i < totalPixels; i++) {
+        this.smoothedMask[i] = mask[i];
+      }
     }
     if (!this.maskImageData) {
       this.maskImageData = this.maskCtx.createImageData(width, height);
     }
+    if (!this.smoothedMask || this.smoothedMask.length !== totalPixels) {
+      this.smoothedMask = new Float32Array(totalPixels);
+      for (let i = 0; i < totalPixels; i++) {
+        this.smoothedMask[i] = mask[i];
+      }
+    } else {
+      // Temporal exponential moving average (0.75 current + 0.25 previous)
+      const prev = this.smoothedMask;
+      for (let i = 0; i < totalPixels; i++) {
+        prev[i] = 0.75 * mask[i] + 0.25 * prev[i];
+      }
+    }
 
+    const smoothed = this.smoothedMask;
     const data = this.maskImageData.data;
     const inv = this.invertMask;
 
     for (let y = 0; y < height; y++) {
       const rowOffset = y * width;
+      const upRow = y > 0 ? (y - 1) * width : rowOffset;
+      const downRow = y < height - 1 ? (y + 1) * width : rowOffset;
+
       for (let x = 0; x < width; x++) {
         // Mirror horizontally (width - 1 - x) to match mirrored webcam
-        const srcIdx = rowOffset + (width - 1 - x);
-        let conf = mask[srcIdx];
+        const srcX = width - 1 - x;
+        const srcIdx = rowOffset + srcX;
+        const leftIdx = rowOffset + (srcX > 0 ? srcX - 1 : srcX);
+        const rightIdx = rowOffset + (srcX < width - 1 ? srcX + 1 : srcX);
+        const upIdx = upRow + srcX;
+        const downIdx = downRow + srcX;
+
+        const c = smoothed[srcIdx];
+        const minNeighbor = Math.min(
+          c,
+          smoothed[leftIdx],
+          smoothed[rightIdx],
+          smoothed[upIdx],
+          smoothed[downIdx]
+        );
+        // Slight erosion to strip background halo around hair & shoulders
+        let conf = c * 0.55 + minNeighbor * 0.45;
         if (inv) conf = 1 - conf;
 
-        // Smoothstep feathering [0.28 .. 0.72] for clean edges
-        const t = Math.max(0, Math.min(1, (conf - 0.28) / (0.72 - 0.28)));
+        // Smoothstep feathering [0.36 .. 0.76] for clean edges
+        const t = Math.max(0, Math.min(1, (conf - 0.36) / (0.76 - 0.36)));
         const alpha = t * t * (3 - 2 * t);
 
         const dstIdx = (rowOffset + x) * 4;
@@ -597,6 +644,9 @@ export class ArEngine {
     this.sound.updateChargeHum(chargeProgress);
 
     if (activeDomain !== this.prevActiveDomain && activeDomain !== 'NONE') {
+      if (activeDomain === 'UNLIMITED_VOID') {
+        this.gojoBlindfoldEnabled = true;
+      }
       this.particles.clear();
       this.domainRenderer.triggerScreenShake(20);
       this.sound.playDomainSoundscape(activeDomain);
@@ -803,10 +853,13 @@ export class ArEngine {
         ctx.drawImage(this.videoBufferCanvas, 0, 0);
       }
 
-      // Full character face markings + recessed realistic eye glow
+      // Full character face markings + recessed realistic eye glow + Gojo blindfold
       if (!this.simulationMode && this.latestRawFace) {
         drawCharacterFaceFx(ctx, this.latestRawFace, effectiveDomain, this.videoNormToCanvasPx, time);
         drawEyeGlow(ctx, this.latestRawFace, effectiveDomain, this.videoNormToCanvasPx);
+        if (effectiveDomain === 'UNLIMITED_VOID' && this.gojoBlindfoldEnabled) {
+          drawGojoBlindfold(ctx, this.latestRawFace, this.videoNormToCanvasPx, time);
+        }
       }
 
       // Foreground Domain effects (shrine slashes, void spheres, petals, etc.)
@@ -1006,6 +1059,7 @@ export class ArEngine {
       latestMatches,
       cinematicQuality: this.cinematicQuality,
       faceMorphEnabled: this.faceMorphEnabled,
+      gojoBlindfoldEnabled: this.gojoBlindfoldEnabled,
       faceData: this.latestRawFace,
     };
 

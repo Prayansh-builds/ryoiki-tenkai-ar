@@ -28,6 +28,7 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
   latestMatches: [],
   cinematicQuality: 'ULTRA',
   faceMorphEnabled: false,
+  gojoBlindfoldEnabled: true,
   faceData: null,
 };
 
@@ -151,18 +152,18 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
 
-    // Resume AudioContext on first touch/pointer for iOS audio unlock
-    const handleFirstTouch = () => {
+    // Resume AudioContext on any pointerdown/touchstart for mobile reliability
+    const handlePointerResume = () => {
       engineRef.current?.unlockAudio();
-      window.removeEventListener('touchstart', handleFirstTouch, { capture: true });
-      window.removeEventListener('pointerdown', handleFirstTouch, { capture: true });
     };
-    window.addEventListener('touchstart', handleFirstTouch, { capture: true, passive: true });
-    window.addEventListener('pointerdown', handleFirstTouch, { capture: true, passive: true });
+    window.addEventListener('touchstart', handlePointerResume, { capture: true, passive: true });
+    window.addEventListener('pointerdown', handlePointerResume, { capture: true, passive: true });
 
     return () => {
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('touchstart', handlePointerResume, { capture: true });
+      window.removeEventListener('pointerdown', handlePointerResume, { capture: true });
       engine.destroy();
       engineRef.current = null;
     };
@@ -370,6 +371,11 @@ export const App: React.FC = () => {
           onToggleCinematicQuality={() => engineRef.current?.toggleCinematicQuality()}
           faceMorphEnabled={snapshot.faceMorphEnabled}
           onToggleFaceMorph={() => engineRef.current?.toggleFaceMorph()}
+          gojoBlindfoldEnabled={snapshot.gojoBlindfoldEnabled}
+          onToggleGojoBlindfold={() => engineRef.current?.toggleGojoBlindfold()}
+          latestMatches={snapshot.latestMatches}
+          chargeProgress={snapshot.chargeProgress}
+          chargingDomain={snapshot.chargingDomain}
         />
       )}
 

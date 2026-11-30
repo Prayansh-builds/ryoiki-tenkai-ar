@@ -207,6 +207,7 @@ export interface EngineSnapshot {
   latestMatches: GestureMatch[];
   cinematicQuality: CinematicQuality;
   faceMorphEnabled: boolean;
+  gojoBlindfoldEnabled: boolean;
   faceData: FaceData | null;
 }
 

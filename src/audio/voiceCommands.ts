@@ -296,14 +296,26 @@ export class VoiceCommandsController {
     }
   }
 
-  private handleError = (_event: ISpeechRecognitionErrorEvent): void => {
-    // Graceful handling of recognition hiccups or permission denials
+  private handleError = (event: ISpeechRecognitionErrorEvent): void => {
+    // Disable if user/browser explicitly denied microphone permission
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      this.isEnabled = false;
+      if (this.restartTimeoutId !== null) {
+        window.clearTimeout(this.restartTimeoutId);
+        this.restartTimeoutId = null;
+      }
+      this.callbacks.onStatusChange?.(false, this.isSupported);
+    }
   };
 
   private handleEnd = (): void => {
-    // Auto-restart with 250ms delay if still enabled
+    // Auto-restart with 250ms delay whenever microphone toggle is enabled
     if (this.isEnabled) {
+      if (this.restartTimeoutId !== null) {
+        window.clearTimeout(this.restartTimeoutId);
+      }
       this.restartTimeoutId = window.setTimeout(() => {
+        this.restartTimeoutId = null;
         if (this.isEnabled && this.recognition) {
           try {
             this.recognition.start();

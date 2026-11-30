@@ -4,7 +4,7 @@
  * Does NOT cache MediaPipe model files (too large) or camera streams.
  */
 
-const CACHE_NAME = 'rikugan-character-v6';
+const CACHE_NAME = 'rikugan-polish-v7';
 
 /** Assets to precache on install */
 const PRECACHE_URLS = [

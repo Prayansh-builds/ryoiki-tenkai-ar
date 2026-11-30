@@ -3,6 +3,7 @@ import {
   ChevronUp,
   Download,
   Eye,
+  EyeOff,
   Grid,
   Hand,
   Mic,
@@ -15,7 +16,7 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
-import { CinematicQuality, DOMAIN_METADATA, DomainId } from '../types/domain';
+import { CinematicQuality, DOMAIN_METADATA, DomainId, GestureMatch } from '../types/domain';
 
 const ALL_CANONICAL_DOMAINS: DomainId[] = [
   'UNLIMITED_VOID',
@@ -54,6 +55,11 @@ interface ControlDockProps {
   onToggleCinematicQuality: () => void;
   faceMorphEnabled: boolean;
   onToggleFaceMorph: () => void;
+  gojoBlindfoldEnabled: boolean;
+  onToggleGojoBlindfold: () => void;
+  latestMatches: GestureMatch[];
+  chargeProgress: number;
+  chargingDomain: DomainId;
 }
 
 export const ControlDock: React.FC<ControlDockProps> = ({
@@ -77,6 +83,11 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   onToggleCinematicQuality,
   faceMorphEnabled,
   onToggleFaceMorph,
+  gojoBlindfoldEnabled,
+  onToggleGojoBlindfold,
+  latestMatches,
+  chargeProgress,
+  chargingDomain,
 }) => {
   const [isGridOpen, setIsGridOpen] = useState(false);
   const [isDimmed, setIsDimmed] = useState(false);
@@ -110,6 +121,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   }, [isGridOpen]);
 
   const activeMeta = DOMAIN_METADATA[activeDomain];
+  const topMatch = latestMatches.length > 0 ? latestMatches[0] : null;
+  const topMatchMeta = topMatch ? DOMAIN_METADATA[topMatch.domainId] : null;
+  const isChargingTop = Boolean(topMatch && chargingDomain === topMatch.domainId && chargeProgress > 0);
+  const topMatchPct = topMatch
+    ? isChargingTop
+      ? Math.round(chargeProgress * 100)
+      : Math.round(topMatch.confidence * 100)
+    : 0;
 
   return (
     <div
@@ -118,6 +137,25 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       }`}
       style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
     >
+      {/* Floating Live Hand-Sign Match Hint Badge above Dock */}
+      {topMatch && topMatchMeta && (
+        <div className="mb-2 px-3 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/15 text-[11px] font-mono text-neutral-200 shadow-xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 duration-150">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${isChargingTop ? 'animate-ping' : ''}`}
+            style={{ backgroundColor: topMatchMeta.accentColor }}
+          />
+          <span className="font-sans font-semibold text-white truncate max-w-[190px]">
+            {topMatchMeta.name}
+          </span>
+          <span
+            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10"
+            style={{ color: topMatchMeta.accentColor }}
+          >
+            {isChargingTop ? `Charge ${topMatchPct}%` : `${topMatchPct}%`}
+          </span>
+        </div>
+      )}
+
       {/* Floating Live Transcript Pill above Dock */}
       {lastTranscript && (
         <div className="mb-2 px-3 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/10 text-[11px] font-mono text-neutral-300 shadow-xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-2 duration-150">
@@ -341,6 +379,29 @@ export const ControlDock: React.FC<ControlDockProps> = ({
           <Eye className={`w-3.5 h-3.5 ${faceMorphEnabled ? 'text-sky-400' : 'text-neutral-400'}`} />
           <span className="hidden lg:inline">Face Morph</span>
         </button>
+
+        {/* Gojo Blindfold Toggle (only when Unlimited Void is active) */}
+        {activeDomain === 'UNLIMITED_VOID' && (
+          <button
+            type="button"
+            onClick={onToggleGojoBlindfold}
+            className={`flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
+              gojoBlindfoldEnabled
+                ? 'bg-slate-900/80 border-sky-400/60 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.25)]'
+                : 'bg-sky-950/40 border-cyan-400/60 text-cyan-300'
+            }`}
+            title={`Gojo Blindfold: ${gojoBlindfoldEnabled ? 'ON (Masked)' : 'OFF (Six Eyes)'}`}
+          >
+            {gojoBlindfoldEnabled ? (
+              <EyeOff className="w-3.5 h-3.5 text-sky-300" />
+            ) : (
+              <Eye className="w-3.5 h-3.5 text-cyan-300" />
+            )}
+            <span className="whitespace-nowrap">
+              Blindfold: {gojoBlindfoldEnabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        )}
 
         {/* Dispel Button */}
         <button
