@@ -206,7 +206,7 @@ export const App: React.FC = () => {
 
   const handleSelectDomain = (domain: DomainId) => {
     engineRef.current?.unlockAudio();
-    engineRef.current?.forceActiveDomain(domain);
+    engineRef.current?.activateDomain(domain);
   };
 
   const handleTriggerBlackFlash = () => {

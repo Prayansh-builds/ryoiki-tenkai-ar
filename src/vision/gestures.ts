@@ -866,10 +866,12 @@ export class GestureHysteresisEngine {
   private chargingDomain: DomainId = 'NONE';
   private activeDomain: DomainId = 'NONE';
   private lastTimestamp = 0;
+  private lastSwitchTimeMs = 0;
 
-  private readonly CHARGE_TIME_SEC = 1.1;
+  private readonly CHARGE_TIME_SEC = 1.0;
   private readonly DECAY_TIME_SEC = 0.4;
   private readonly ACTIVATION_THRESHOLD = 0.75;
+  private readonly SWITCH_COOLDOWN_MS = 1200;
 
   public update(
     topMatch: GestureMatch | null,
@@ -894,10 +896,22 @@ export class GestureHysteresisEngine {
     );
     this.lastTimestamp = currentTimestampMs;
 
+    // 1.2s cooldown after any domain switch to prevent flickering
+    if (currentTimestampMs - this.lastSwitchTimeMs < this.SWITCH_COOLDOWN_MS) {
+      this.chargeProgress = 0;
+      this.chargingDomain = 'NONE';
+      return {
+        chargeProgress: this.chargeProgress,
+        chargingDomain: this.chargingDomain,
+        activeDomain: this.activeDomain,
+      };
+    }
+
     const isRecognized =
       topMatch !== null &&
       topMatch.domainId !== 'NONE' &&
-      topMatch.confidence >= this.ACTIVATION_THRESHOLD;
+      topMatch.confidence >= this.ACTIVATION_THRESHOLD &&
+      topMatch.domainId !== this.activeDomain;
 
     if (isRecognized && topMatch) {
       if (this.chargingDomain !== topMatch.domainId) {
@@ -914,8 +928,10 @@ export class GestureHysteresisEngine {
       } else {
         this.chargeProgress += deltaSec / this.CHARGE_TIME_SEC;
         if (this.chargeProgress >= 1) {
-          this.chargeProgress = 1;
           this.activeDomain = this.chargingDomain;
+          this.chargeProgress = 0;
+          this.chargingDomain = 'NONE';
+          this.lastSwitchTimeMs = currentTimestampMs;
         }
       }
     } else {
@@ -947,6 +963,9 @@ export class GestureHysteresisEngine {
 
   public setActiveDomain(domain: DomainId): void {
     this.activeDomain = domain;
+    this.chargingDomain = 'NONE';
+    this.chargeProgress = 0;
+    this.lastSwitchTimeMs = performance.now();
   }
 
   public reset(): void {
@@ -954,5 +973,6 @@ export class GestureHysteresisEngine {
     this.chargingDomain = 'NONE';
     this.activeDomain = 'NONE';
     this.lastTimestamp = 0;
+    this.lastSwitchTimeMs = 0;
   }
 }

@@ -10,10 +10,11 @@ import {
 import { domainVoiceMixer } from '../audio/domainVoice';
 import { soundEngine, SoundEngine } from '../audio/soundEngine';
 import { VoiceAction, VoiceCommandsController } from '../audio/voiceCommands';
+import { drawCharacterFaceFx, drawEyeGlow } from '../render/characterFx';
 import { DomainRenderer } from '../render/domains';
 import { ParticleSystem } from '../render/particles';
 import { evaluateAllGestures, GestureHysteresisEngine } from '../vision/gestures';
-import { MediaPipeVision, visionEngine } from '../vision/mediapipe';
+import { MediaPipeVision, PersonMaskOutput, visionEngine } from '../vision/mediapipe';
 
 const HAND_CONNECTIONS: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -23,9 +24,6 @@ const HAND_CONNECTIONS: [number, number][] = [
   [13, 17], [17, 18], [18, 19], [19, 20],
   [0, 17],
 ];
-
-const LEFT_EYELID_LOOP = [362, 385, 387, 263, 373, 380];
-const RIGHT_EYELID_LOOP = [33, 160, 158, 133, 153, 144];
 
 export interface ArEngineOptions {
   canvas: HTMLCanvasElement;
@@ -40,10 +38,20 @@ export class ArEngine {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly onSnapshot?: (snapshot: EngineSnapshot) => void;
 
-  // Offscreen buffer holding the last valid mirrored object-fit: cover video frame
+  // Retained video & segmentation buffers (zero black flashes)
   private readonly videoBufferCanvas: HTMLCanvasElement;
   private readonly videoBufferCtx: CanvasRenderingContext2D;
   private hasValidVideoFrame = false;
+
+  private readonly maskCanvas: HTMLCanvasElement;
+  private readonly maskCtx: CanvasRenderingContext2D;
+  private maskImageData: ImageData | null = null;
+  private hasValidMask = false;
+
+  private readonly personCanvas: HTMLCanvasElement;
+  private readonly personCtx: CanvasRenderingContext2D;
+  private readonly auraCanvas: HTMLCanvasElement;
+  private readonly auraCtx: CanvasRenderingContext2D;
 
   private readonly vision: MediaPipeVision;
   private readonly domainRenderer: DomainRenderer;
@@ -77,16 +85,16 @@ export class ArEngine {
   private isChantPrimed = false;
   private lastTranscript = '';
 
-  // Quality & Face FX Controls (Face FX OFF by default)
+  // Quality & Face FX Controls (Face FX OFF by default in standby)
   private cinematicQuality: CinematicQuality = 'BALANCED';
   private faceMorphEnabled = false;
 
-  // Mobile detection & AI throttling (max 10 FPS = 100ms)
+  // Round-robin AI scheduler (max 20 FPS = 50ms total, 1 model per tick, guarded by isInferring)
   private readonly isMobile: boolean;
   private isInferring = false;
-  private lastHandInferenceTime = 0;
-  private lastFaceInferenceTime = 0;
-  private readonly INFERENCE_INTERVAL_MS = 100;
+  private lastInferenceTime = 0;
+  private roundRobinStep = 0;
+  private readonly INFERENCE_TICK_MS = 50; // max 20 FPS
 
   // Engine State
   private cameraReady = false;
@@ -127,12 +135,28 @@ export class ArEngine {
     if (!ctx) throw new Error('Failed to acquire 2D canvas context');
     this.ctx = ctx;
 
+    const w = this.canvas.width || 640;
+    const h = this.canvas.height || 480;
+
     this.videoBufferCanvas = document.createElement('canvas');
-    this.videoBufferCanvas.width = this.canvas.width || 640;
-    this.videoBufferCanvas.height = this.canvas.height || 480;
-    const vbCtx = this.videoBufferCanvas.getContext('2d', { alpha: false });
-    if (!vbCtx) throw new Error('Failed to create video buffer context');
-    this.videoBufferCtx = vbCtx;
+    this.videoBufferCanvas.width = w;
+    this.videoBufferCanvas.height = h;
+    this.videoBufferCtx = this.videoBufferCanvas.getContext('2d', { alpha: false })!;
+
+    this.maskCanvas = document.createElement('canvas');
+    this.maskCanvas.width = 256;
+    this.maskCanvas.height = 256;
+    this.maskCtx = this.maskCanvas.getContext('2d', { alpha: true })!;
+
+    this.personCanvas = document.createElement('canvas');
+    this.personCanvas.width = w;
+    this.personCanvas.height = h;
+    this.personCtx = this.personCanvas.getContext('2d', { alpha: true })!;
+
+    this.auraCanvas = document.createElement('canvas');
+    this.auraCanvas.width = w;
+    this.auraCanvas.height = h;
+    this.auraCtx = this.auraCanvas.getContext('2d', { alpha: true })!;
 
     this.vision = visionEngine;
     this.domainRenderer = new DomainRenderer();
@@ -164,7 +188,7 @@ export class ArEngine {
 
   public async init(): Promise<void> {
     try {
-      await this.vision.initialize({ mobileMode: this.isMobile, maxHands: 1 });
+      await this.vision.initialize({ maxHands: 1 });
       await this.setupCamera();
       if (!this.micActive) {
         const micOk = await this.sound.initMicrophone();
@@ -308,7 +332,24 @@ export class ArEngine {
 
   public triggerDomainByVoice(domainId: DomainId): void {
     this.unlockAudio();
-    this.forceActiveDomain(domainId);
+    this.activateDomain(domainId);
+  }
+
+  public activateDomain(domain: DomainId): void {
+    this.isClashActive = false;
+    this.particles.clear();
+    this.hysteresis.setActiveDomain(domain);
+    this.prevActiveDomain = domain;
+    if (domain !== 'NONE') {
+      this.domainRenderer.triggerScreenShake(18);
+      this.sound.playDomainSoundscape(domain);
+      domainVoiceMixer.playDomainActivation(domain);
+    }
+    this.pushSnapshot(true);
+  }
+
+  public forceActiveDomain(domain: DomainId): void {
+    this.activateDomain(domain);
   }
 
   public triggerBlackFlash(): void {
@@ -388,17 +429,6 @@ export class ArEngine {
     return this.sound.isAudioMuted();
   }
 
-  public forceActiveDomain(domain: DomainId): void {
-    this.isClashActive = false;
-    this.hysteresis.setActiveDomain(domain);
-    if (domain !== 'NONE') {
-      this.domainRenderer.triggerScreenShake(18);
-      this.sound.playDomainSoundscape(domain);
-      domainVoiceMixer.playDomainActivation(domain);
-    }
-    this.pushSnapshot(true);
-  }
-
   private handleVoiceAction = (action: VoiceAction): void => {
     switch (action.type) {
       case 'DOMAIN':
@@ -411,7 +441,7 @@ export class ArEngine {
         this.triggerClashDemo();
         break;
       case 'DISPEL':
-        this.forceActiveDomain('NONE');
+        this.activateDomain('NONE');
         break;
       case 'CHANT_PRIMED':
         this.pushSnapshot(true);
@@ -446,7 +476,7 @@ export class ArEngine {
    * Single shared coordinate transform:
    * Maps raw MediaPipe normalized [0..1] top-left landmarks to exact mirrored canvas pixel coordinates.
    */
-  private videoNormToCanvasPx(normX: number, normY: number): { x: number; y: number } {
+  private videoNormToCanvasPx = (normX: number, normY: number): { x: number; y: number } => {
     const { drawX, drawY, drawW, drawH } = this.getVideoCoverRect(
       this.canvas.width,
       this.canvas.height
@@ -455,7 +485,7 @@ export class ArEngine {
       x: drawX + (1 - normX) * drawW,
       y: drawY + normY * drawH,
     };
-  }
+  };
 
   private getMirroredNormalizedHands(): HandLandmarks[] {
     return this.latestRawHands.map((hand) =>
@@ -466,6 +496,48 @@ export class ArEngine {
         visibility: lm.visibility,
       }))
     );
+  }
+
+  /**
+   * Writes the segmented person mask into the offscreen maskCanvas with smoothstep feathering
+   * and horizontal mirroring so it matches the mirrored video feed.
+   */
+  private updateMaskCanvas(seg: PersonMaskOutput): void {
+    const { width, height, mask } = seg;
+    if (this.maskCanvas.width !== width || this.maskCanvas.height !== height) {
+      this.maskCanvas.width = width;
+      this.maskCanvas.height = height;
+      this.maskImageData = this.maskCtx.createImageData(width, height);
+    }
+    if (!this.maskImageData) {
+      this.maskImageData = this.maskCtx.createImageData(width, height);
+    }
+
+    const data = this.maskImageData.data;
+    const inv = this.invertMask;
+
+    for (let y = 0; y < height; y++) {
+      const rowOffset = y * width;
+      for (let x = 0; x < width; x++) {
+        // Mirror horizontally (width - 1 - x) to match mirrored webcam
+        const srcIdx = rowOffset + (width - 1 - x);
+        let conf = mask[srcIdx];
+        if (inv) conf = 1 - conf;
+
+        // Smoothstep feathering [0.28 .. 0.72] for clean edges
+        const t = Math.max(0, Math.min(1, (conf - 0.28) / (0.72 - 0.28)));
+        const alpha = t * t * (3 - 2 * t);
+
+        const dstIdx = (rowOffset + x) * 4;
+        data[dstIdx] = 255;
+        data[dstIdx + 1] = 255;
+        data[dstIdx + 2] = 255;
+        data[dstIdx + 3] = (alpha * 255) | 0;
+      }
+    }
+
+    this.maskCtx.putImageData(this.maskImageData, 0, 0);
+    this.hasValidMask = true;
   }
 
   /**
@@ -505,15 +577,19 @@ export class ArEngine {
     if (this.videoBufferCanvas.width !== width || this.videoBufferCanvas.height !== height) {
       this.videoBufferCanvas.width = width;
       this.videoBufferCanvas.height = height;
+      this.personCanvas.width = width;
+      this.personCanvas.height = height;
+      this.auraCanvas.width = width;
+      this.auraCanvas.height = height;
     }
 
-    // 3. Gesture Evaluation & Temporal Hysteresis
+    // 3. Gesture Evaluation & Temporal Hysteresis (works both in Standby and to switch Domains)
     const mirroredHands = this.getMirroredNormalizedHands();
     const matches = evaluateAllGestures(mirroredHands, this.customSigns);
     const topMatch = matches.length > 0 ? matches[0] : null;
     const { chargeProgress, chargingDomain, activeDomain } = this.hysteresis.update(topMatch, now);
 
-    // 4. Throttled Vision Inference (max 10 FPS; hand inference paused while Domain is active)
+    // 4. Non-blocking Round-Robin Vision Scheduler (max 20 FPS total, 1 model per tick)
     if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2 && this.video.videoWidth > 0) {
       this.triggerAsyncVision(now, activeDomain);
     }
@@ -521,6 +597,7 @@ export class ArEngine {
     this.sound.updateChargeHum(chargeProgress);
 
     if (activeDomain !== this.prevActiveDomain && activeDomain !== 'NONE') {
+      this.particles.clear();
       this.domainRenderer.triggerScreenShake(20);
       this.sound.playDomainSoundscape(activeDomain);
       domainVoiceMixer.playDomainActivation(activeDomain);
@@ -549,7 +626,7 @@ export class ArEngine {
       height
     );
 
-    // 7. Render Clean 2D Frame (Zero Black Flashes, Single Coordinate System)
+    // 7. Render Frame
     this.renderFrame(width, height, activeDomain, chargingDomain, chargeProgress, now * 0.001);
 
     // 8. Throttled Snapshot Push to React (~10 Hz)
@@ -562,13 +639,13 @@ export class ArEngine {
   };
 
   /**
-   * Throttled asynchronous vision loop (max 10 FPS = 100ms) protected by isInferring mutex.
-   * Pauses hand inference when a Domain is active so all 13 Domain animations stay locked at 60 FPS.
-   * FaceLandmarker only runs when Face FX is explicitly toggled ON.
+   * Non-blocking round-robin scheduler: at most 1 model per tick, max 20 FPS (50ms),
+   * guarded by isInferring mutex so inference never queues up.
    */
   private triggerAsyncVision(now: number, activeDomain: DomainId): void {
     if (
       this.isInferring ||
+      now - this.lastInferenceTime < this.INFERENCE_TICK_MS ||
       !this.cameraReady ||
       this.simulationMode ||
       this.video.readyState < 2 ||
@@ -577,26 +654,35 @@ export class ArEngine {
       return;
     }
 
-    const shouldInferHand =
-      activeDomain === 'NONE' && now - this.lastHandInferenceTime >= this.INFERENCE_INTERVAL_MS;
-    const shouldInferFace =
-      this.faceMorphEnabled && now - this.lastFaceInferenceTime >= this.INFERENCE_INTERVAL_MS;
+    // Build active model queue for this state
+    // Standby: HandLandmarker (+ FaceLandmarker only if Face FX toggled ON)
+    // Domain Active: HandLandmarker -> ImageSegmenter -> FaceLandmarker
+    const queue: ('hand' | 'seg' | 'face')[] = ['hand'];
+    if (activeDomain !== 'NONE') {
+      queue.push('seg', 'face');
+    } else if (this.faceMorphEnabled) {
+      queue.push('face');
+    }
 
-    if (!shouldInferHand && !shouldInferFace) return;
-
+    const task = queue[this.roundRobinStep % queue.length];
+    this.roundRobinStep = (this.roundRobinStep + 1) % queue.length;
     this.isInferring = true;
+    this.lastInferenceTime = now;
 
     setTimeout(() => {
       try {
         if (!this.isRunning || this.video.readyState < 2 || this.video.videoWidth === 0) return;
         const vNow = performance.now();
 
-        if (shouldInferHand) {
+        if (task === 'hand') {
           this.latestRawHands = this.vision.detectHands(this.video, vNow);
-          this.lastHandInferenceTime = vNow;
-        } else if (shouldInferFace) {
+        } else if (task === 'seg') {
+          const seg = this.vision.segmentPerson(this.video, vNow);
+          if (seg) {
+            this.updateMaskCanvas(seg);
+          }
+        } else if (task === 'face') {
           this.latestRawFace = this.vision.detectFace(this.video, vNow);
-          this.lastFaceInferenceTime = vNow;
         }
       } catch (err) {
         console.warn('Async vision detection error:', err);
@@ -621,89 +707,148 @@ export class ArEngine {
       ctx.translate(this.domainRenderer.screenShake.x, this.domainRenderer.screenShake.y);
     }
 
-    // 1. Update retained video frame buffer ONLY when ready (eliminates black flashes)
-    if (this.cameraReady && !this.simulationMode) {
-      if (this.video.readyState >= 2 && this.video.videoWidth > 0) {
-        const { drawX, drawY, drawW, drawH } = this.getVideoCoverRect(width, height);
-        const vb = this.videoBufferCtx;
-        vb.save();
-        vb.fillStyle = '#050508';
-        vb.fillRect(0, 0, width, height);
-        vb.translate(width, 0);
-        vb.scale(-1, 1);
-        vb.drawImage(this.video, drawX, drawY, drawW, drawH);
-        vb.restore();
-        this.hasValidVideoFrame = true;
-      }
+    // 1. Update retained mirrored object-fit: cover video buffer ONLY when ready
+    if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2 && this.video.videoWidth > 0) {
+      const { drawX, drawY, drawW, drawH } = this.getVideoCoverRect(width, height);
+      const vb = this.videoBufferCtx;
+      vb.save();
+      vb.fillStyle = '#050508';
+      vb.fillRect(0, 0, width, height);
+      vb.translate(width, 0);
+      vb.scale(-1, 1);
+      vb.drawImage(this.video, drawX, drawY, drawW, drawH);
+      vb.restore();
+      this.hasValidVideoFrame = true;
+    }
 
-      if (this.hasValidVideoFrame) {
+    const isDomainOrClash = this.isClashActive || activeDomain !== 'NONE';
+
+    if (!isDomainOrClash) {
+      // STANDBY: Show full normal mirrored camera feed
+      if (!this.simulationMode && this.hasValidVideoFrame) {
         ctx.drawImage(this.videoBufferCanvas, 0, 0);
       } else {
         ctx.fillStyle = '#050508';
         ctx.fillRect(0, 0, width, height);
       }
+
+      // Optional Eye Glow in standby if Face FX explicitly toggled ON
+      if (this.faceMorphEnabled && this.latestRawFace && !this.simulationMode) {
+        drawEyeGlow(ctx, this.latestRawFace, 'NONE', this.videoNormToCanvasPx);
+      }
     } else {
-      ctx.fillStyle = '#050508';
-      ctx.fillRect(0, 0, width, height);
-    }
+      // DOMAIN ACTIVE: 100%-opaque Domain background replacing the real room completely
+      if (this.isClashActive) {
+        const splitX = width * this.clashRatio;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, splitX, height);
+        ctx.clip();
+        this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainLeft, time);
+        ctx.restore();
 
-    // 2. Domain Background & Foreground
-    if (this.isClashActive) {
-      const splitX = width * this.clashRatio;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, splitX, height);
-      ctx.clip();
-      ctx.globalAlpha = 0.45;
-      this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainLeft, time);
-      ctx.globalAlpha = 1.0;
-      this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainLeft, time);
-      ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(splitX, 0, width - splitX, height);
+        ctx.clip();
+        this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainRight, time);
+        ctx.restore();
+      } else {
+        this.domainRenderer.renderBackground(ctx, width, height, activeDomain, time);
+      }
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(splitX, 0, width - splitX, height);
-      ctx.clip();
-      ctx.globalAlpha = 0.45;
-      this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainRight, time);
-      ctx.globalAlpha = 1.0;
-      this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainRight, time);
-      ctx.restore();
-
-      this.domainRenderer.renderClashBarrier(
-        ctx,
-        width,
-        height,
-        this.clashRatio,
-        time,
-        this.clashDomainLeft,
-        this.clashDomainRight
-      );
-    } else if (activeDomain !== 'NONE') {
-      ctx.save();
-      ctx.globalAlpha = this.simulationMode ? 1.0 : 0.42;
-      this.domainRenderer.renderBackground(ctx, width, height, activeDomain, time);
-      ctx.restore();
+      // Composite ONLY the segmented user cutout on top with feathered edges + Domain rim light
+      const effectiveDomain = this.isClashActive ? this.clashDomainLeft : activeDomain;
+      const meta = DOMAIN_METADATA[effectiveDomain];
+      const accentColor = meta ? meta.accentColor : '#38bdf8';
 
       if (this.simulationMode) {
-        this.domainRenderer.renderSimulationSilhouette(ctx, width, height, activeDomain, time);
+        this.domainRenderer.renderSimulationSilhouette(ctx, width, height, effectiveDomain, time);
+      } else if (this.hasValidVideoFrame && this.hasValidMask) {
+        const { drawX, drawY, drawW, drawH } = this.getVideoCoverRect(width, height);
+
+        // Build feathered person cutout in personCanvas
+        const pCtx = this.personCtx;
+        pCtx.clearRect(0, 0, width, height);
+        pCtx.globalCompositeOperation = 'source-over';
+        pCtx.drawImage(this.maskCanvas, drawX, drawY, drawW, drawH);
+        pCtx.globalCompositeOperation = 'source-in';
+        pCtx.drawImage(this.videoBufferCanvas, 0, 0);
+        pCtx.globalCompositeOperation = 'source-over';
+
+        // Build glowing Domain-colored rim light / cursed-energy aura silhouette in auraCanvas
+        const aCtx = this.auraCtx;
+        aCtx.clearRect(0, 0, width, height);
+        aCtx.globalCompositeOperation = 'source-over';
+        aCtx.drawImage(this.maskCanvas, drawX, drawY, drawW, drawH);
+        aCtx.globalCompositeOperation = 'source-in';
+        aCtx.fillStyle = accentColor;
+        aCtx.fillRect(0, 0, width, height);
+        aCtx.globalCompositeOperation = 'source-over';
+
+        // Draw glowing Domain rim aura slightly expanded behind the cutout
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.45 + 0.1 * Math.sin(time * 5);
+        const rimScale = 1.035;
+        const rw = width * rimScale;
+        const rh = height * rimScale;
+        ctx.drawImage(this.auraCanvas, (width - rw) * 0.5, (height - rh) * 0.5 - 3, rw, rh);
+        ctx.restore();
+
+        // Draw segmented user cutout
+        ctx.drawImage(this.personCanvas, 0, 0);
+      } else if (this.hasValidVideoFrame) {
+        // Fallback while first segmentation mask initializes
+        ctx.drawImage(this.videoBufferCanvas, 0, 0);
       }
-      this.domainRenderer.renderForeground(ctx, width, height, activeDomain, time);
+
+      // Full character face markings + recessed realistic eye glow
+      if (!this.simulationMode && this.latestRawFace) {
+        drawCharacterFaceFx(ctx, this.latestRawFace, effectiveDomain, this.videoNormToCanvasPx, time);
+        drawEyeGlow(ctx, this.latestRawFace, effectiveDomain, this.videoNormToCanvasPx);
+      }
+
+      // Foreground Domain effects (shrine slashes, void spheres, petals, etc.)
+      if (this.isClashActive) {
+        const splitX = width * this.clashRatio;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, splitX, height);
+        ctx.clip();
+        this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainLeft, time);
+        ctx.restore();
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(splitX, 0, width - splitX, height);
+        ctx.clip();
+        this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainRight, time);
+        ctx.restore();
+
+        this.domainRenderer.renderClashBarrier(
+          ctx,
+          width,
+          height,
+          this.clashRatio,
+          time,
+          this.clashDomainLeft,
+          this.clashDomainRight
+        );
+      } else {
+        this.domainRenderer.renderForeground(ctx, width, height, activeDomain, time);
+      }
     }
 
-    // 3. Optional 2D Eye Glow (only when Face FX is explicitly toggled ON)
-    if (this.faceMorphEnabled && this.latestRawFace && !this.simulationMode) {
-      this.drawEyeGlow(ctx, this.latestRawFace, activeDomain);
-    }
-
-    // 4. Particles
+    // Particles
     this.particles.draw(ctx);
 
-    // 5. Hand Landmarks Skeleton & Charge Ring (mapped via videoNormToCanvasPx)
-    if (this.showLandmarks && this.latestRawHands.length > 0 && activeDomain === 'NONE') {
+    // Hand Landmarks Skeleton (shown in Standby or while charging a switch)
+    if (this.showLandmarks && this.latestRawHands.length > 0 && (activeDomain === 'NONE' || chargeProgress > 0.05)) {
       this.renderLandmarkSkeletons(ctx, this.latestRawHands, activeDomain);
     }
 
+    // Charge-up Ring around hand while charging a new Domain
     const currentChargeDomain = chargingDomain !== 'NONE' ? chargingDomain : activeDomain;
     if (chargeProgress > 0 && currentChargeDomain !== 'NONE' && this.latestRawHands.length > 0) {
       const center = this.videoNormToCanvasPx(
@@ -721,112 +866,6 @@ export class ArEngine {
     }
 
     ctx.restore();
-  }
-
-  /**
-   * Draws clean 2D radial iris glow clipped strictly inside the eyelid landmark loops.
-   * Skips drawing when blinking.
-   */
-  private drawEyeGlow(
-    ctx: CanvasRenderingContext2D,
-    face: FaceData,
-    activeDomain: DomainId
-  ): void {
-    const lms = face.landmarks;
-    if (!lms || lms.length < 478) return;
-
-    const meta = DOMAIN_METADATA[activeDomain];
-    const accentColor = meta && activeDomain !== 'NONE' ? meta.accentColor : '#38bdf8';
-
-    const eyes = [
-      {
-        irisIdx: 473,
-        cornerA: 362,
-        cornerB: 263,
-        upper: [385, 387],
-        lower: [373, 380],
-        loop: LEFT_EYELID_LOOP,
-      },
-      {
-        irisIdx: 468,
-        cornerA: 33,
-        cornerB: 133,
-        upper: [160, 158],
-        lower: [144, 153],
-        loop: RIGHT_EYELID_LOOP,
-      },
-    ];
-
-    for (const eye of eyes) {
-      const cA = this.videoNormToCanvasPx(lms[eye.cornerA].x, lms[eye.cornerA].y);
-      const cB = this.videoNormToCanvasPx(lms[eye.cornerB].x, lms[eye.cornerB].y);
-      const eyeWidth = Math.hypot(cA.x - cB.x, cA.y - cB.y);
-      if (eyeWidth < 6) continue;
-
-      // Blink check from upper vs lower lid opening ratio
-      const u0 = this.videoNormToCanvasPx(lms[eye.upper[0]].x, lms[eye.upper[0]].y);
-      const u1 = this.videoNormToCanvasPx(lms[eye.upper[1]].x, lms[eye.upper[1]].y);
-      const l0 = this.videoNormToCanvasPx(lms[eye.lower[0]].x, lms[eye.lower[0]].y);
-      const l1 = this.videoNormToCanvasPx(lms[eye.lower[1]].x, lms[eye.lower[1]].y);
-      const eyeHeight = (Math.hypot(u0.x - l0.x, u0.y - l0.y) + Math.hypot(u1.x - l1.x, u1.y - l1.y)) * 0.5;
-      if (eyeHeight / eyeWidth < 0.14) continue;
-
-      const irisCenter = this.videoNormToCanvasPx(lms[eye.irisIdx].x, lms[eye.irisIdx].y);
-      const radius = eyeWidth * 0.22;
-
-      ctx.save();
-
-      // Clip strictly inside the closed eyelid loop
-      ctx.beginPath();
-      for (let i = 0; i < eye.loop.length; i++) {
-        const pt = this.videoNormToCanvasPx(lms[eye.loop[i]].x, lms[eye.loop[i]].y);
-        if (i === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
-      ctx.closePath();
-      ctx.clip();
-
-      // Subtle radial iris gradient
-      const grad = ctx.createRadialGradient(
-        irisCenter.x,
-        irisCenter.y,
-        radius * 0.2,
-        irisCenter.x,
-        irisCenter.y,
-        radius
-      );
-      grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(0.35, accentColor);
-      grad.addColorStop(0.85, `${accentColor}cc`);
-      grad.addColorStop(1, 'rgba(5, 5, 12, 0.9)');
-
-      ctx.globalAlpha = 0.85;
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(irisCenter.x, irisCenter.y, radius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Dark pupil center
-      ctx.globalAlpha = 0.95;
-      ctx.fillStyle = '#050508';
-      ctx.beginPath();
-      ctx.arc(irisCenter.x, irisCenter.y, radius * 0.34, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Small white catchlight dot
-      ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(
-        irisCenter.x + radius * 0.28,
-        irisCenter.y - radius * 0.28,
-        Math.max(1.2, radius * 0.14),
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-
-      ctx.restore();
-    }
   }
 
   private renderLandmarkSkeletons(

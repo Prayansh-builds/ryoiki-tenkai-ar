@@ -3,6 +3,8 @@ import {
   FaceLandmarkerResult,
   FilesetResolver,
   HandLandmarker,
+  ImageSegmenter,
+  ImageSegmenterResult,
 } from '@mediapipe/tasks-vision';
 import { FaceData, HandLandmarks, NormalizedLandmark } from '../types/domain';
 
@@ -10,13 +12,20 @@ export interface VisionEngineConfig {
   wasmPath?: string;
   handModelPath?: string;
   faceModelPath?: string;
+  segmenterModelPath?: string;
   maxHands?: number;
-  mobileMode?: boolean;
+}
+
+export interface PersonMaskOutput {
+  width: number;
+  height: number;
+  mask: Float32Array;
 }
 
 export class MediaPipeVision {
   private handLandmarker: HandLandmarker | null = null;
   private faceLandmarker: FaceLandmarker | null = null;
+  private imageSegmenter: ImageSegmenter | null = null;
   private delegateUsed: 'GPU' | 'CPU' = 'CPU';
   private isInitialized = false;
 
@@ -25,6 +34,7 @@ export class MediaPipeVision {
       wasmPath: '/wasm',
       handModelPath: '/models/hand_landmarker.task',
       faceModelPath: '/models/face_landmarker.task',
+      segmenterModelPath: '/models/selfie_segmenter.tflite',
       maxHands: 1,
     }
   ) {}
@@ -40,11 +50,12 @@ export class MediaPipeVision {
     const wasmPath = merged.wasmPath || '/wasm';
     const handModelPath = merged.handModelPath || '/models/hand_landmarker.task';
     const faceModelPath = merged.faceModelPath || '/models/face_landmarker.task';
+    const segmenterPath = merged.segmenterModelPath || '/models/selfie_segmenter.tflite';
     const maxHands = merged.maxHands ?? 1;
 
     const visionFileset = await FilesetResolver.forVisionTasks(wasmPath);
 
-    // 1. Initialize Hand Landmarker (numHands: 1 for locked 60 FPS)
+    // 1. Hand Landmarker (numHands: 1 for fast 60 FPS switching)
     try {
       this.handLandmarker = await HandLandmarker.createFromOptions(visionFileset, {
         baseOptions: {
@@ -67,7 +78,35 @@ export class MediaPipeVision {
       this.delegateUsed = 'CPU';
     }
 
-    // 2. Initialize Face Landmarker (numFaces: 1, no blendshapes/matrices for speed)
+    // 2. Lightweight GPU Person Segmenter (selfie_segmenter.tflite, 244KB)
+    try {
+      this.imageSegmenter = await ImageSegmenter.createFromOptions(visionFileset, {
+        baseOptions: {
+          modelAssetPath: segmenterPath,
+          delegate: 'GPU',
+        },
+        runningMode: 'VIDEO',
+        outputConfidenceMasks: true,
+        outputCategoryMask: false,
+      });
+    } catch {
+      try {
+        this.imageSegmenter = await ImageSegmenter.createFromOptions(visionFileset, {
+          baseOptions: {
+            modelAssetPath: segmenterPath,
+            delegate: 'CPU',
+          },
+          runningMode: 'VIDEO',
+          outputConfidenceMasks: true,
+          outputCategoryMask: false,
+        });
+      } catch (segErr) {
+        console.warn('Person segmenter failed to initialize:', segErr);
+        this.imageSegmenter = null;
+      }
+    }
+
+    // 3. Face Landmarker (numFaces: 1, outputFaceBlendshapes: false)
     try {
       this.faceLandmarker = await FaceLandmarker.createFromOptions(visionFileset, {
         baseOptions: {
@@ -79,8 +118,7 @@ export class MediaPipeVision {
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: false,
       });
-    } catch (faceErr) {
-      console.warn('GPU face landmarker init failed, retrying with CPU delegate:', faceErr);
+    } catch {
       try {
         this.faceLandmarker = await FaceLandmarker.createFromOptions(visionFileset, {
           baseOptions: {
@@ -126,6 +164,47 @@ export class MediaPipeVision {
     } catch (err) {
       console.warn('Hand detection error:', err);
       return [];
+    }
+  }
+
+  /**
+   * Performs lightweight person segmentation on a video frame.
+   * Always closes the MediaPipe result immediately to prevent memory leaks.
+   */
+  public segmentPerson(video: HTMLVideoElement, timestampMs: number): PersonMaskOutput | null {
+    if (!this.imageSegmenter) return null;
+
+    try {
+      const result: ImageSegmenterResult = this.imageSegmenter.segmentForVideo(video, timestampMs);
+      if (!result) return null;
+
+      if (result.confidenceMasks && result.confidenceMasks.length > 0) {
+        const m = result.confidenceMasks[0];
+        const width = m.width;
+        const height = m.height;
+        const mask = new Float32Array(m.getAsFloat32Array());
+        if (typeof result.close === 'function') result.close();
+        return { width, height, mask };
+      }
+
+      if (result.categoryMask) {
+        const m = result.categoryMask;
+        const width = m.width;
+        const height = m.height;
+        const raw = m.getAsUint8Array();
+        const mask = new Float32Array(raw.length);
+        for (let i = 0; i < raw.length; i++) {
+          mask[i] = raw[i] > 0 ? 1.0 : 0.0;
+        }
+        if (typeof result.close === 'function') result.close();
+        return { width, height, mask };
+      }
+
+      if (typeof result.close === 'function') result.close();
+      return null;
+    } catch (err) {
+      console.warn('Segmentation error:', err);
+      return null;
     }
   }
 
@@ -180,6 +259,10 @@ export class MediaPipeVision {
     if (this.handLandmarker) {
       this.handLandmarker.close();
       this.handLandmarker = null;
+    }
+    if (this.imageSegmenter) {
+      this.imageSegmenter.close();
+      this.imageSegmenter = null;
     }
     if (this.faceLandmarker) {
       this.faceLandmarker.close();
