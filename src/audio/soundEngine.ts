@@ -68,6 +68,10 @@ export class SoundEngine {
     return this.isMuted;
   }
 
+  public getAudioContext(): AudioContext | null {
+    return this.audioCtx;
+  }
+
   /**
    * Initializes continuous filtered charge hum nodes.
    */

@@ -176,6 +176,16 @@ export interface CustomSign {
   handCount: 1 | 2;
 }
 
+export type CinematicQuality = 'ULTRA' | 'BALANCED';
+
+export interface FaceData {
+  landmarks: NormalizedLandmark[];
+  blendshapes: Record<string, number>;
+  headX: number;
+  headY: number;
+  headZ: number;
+}
+
 export interface EngineSnapshot {
   activeDomain: DomainId;
   chargeProgress: number;
@@ -195,6 +205,9 @@ export interface EngineSnapshot {
   isChantPrimed: boolean;
   lastTranscript: string;
   latestMatches: GestureMatch[];
+  cinematicQuality: CinematicQuality;
+  faceMorphEnabled: boolean;
+  faceData: FaceData | null;
 }
 
 export interface NormalizedLandmark {

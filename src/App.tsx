@@ -26,6 +26,9 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
   isChantPrimed: false,
   lastTranscript: '',
   latestMatches: [],
+  cinematicQuality: 'ULTRA',
+  faceMorphEnabled: true,
+  faceData: null,
 };
 
 const ALL_CANONICAL_DOMAINS: DomainId[] = [
@@ -337,6 +340,10 @@ export const App: React.FC = () => {
           isChantPrimed={snapshot.isChantPrimed}
           lastTranscript={snapshot.lastTranscript}
           isClashActive={snapshot.isClashActive}
+          cinematicQuality={snapshot.cinematicQuality}
+          onToggleCinematicQuality={() => engineRef.current?.toggleCinematicQuality()}
+          faceMorphEnabled={snapshot.faceMorphEnabled}
+          onToggleFaceMorph={() => engineRef.current?.toggleFaceMorph()}
         />
       )}
 

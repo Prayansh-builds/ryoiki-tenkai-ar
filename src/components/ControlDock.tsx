@@ -2,18 +2,20 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronUp,
   Download,
+  Eye,
   Grid,
   Hand,
   Mic,
   MicOff,
   Sliders,
+  Sparkles,
   Swords,
   Volume2,
   VolumeX,
   Wand2,
   Zap,
 } from 'lucide-react';
-import { DOMAIN_METADATA, DomainId } from '../types/domain';
+import { CinematicQuality, DOMAIN_METADATA, DomainId } from '../types/domain';
 
 const ALL_CANONICAL_DOMAINS: DomainId[] = [
   'UNLIMITED_VOID',
@@ -47,6 +49,10 @@ interface ControlDockProps {
   isChantPrimed: boolean;
   lastTranscript: string;
   isClashActive: boolean;
+  cinematicQuality: CinematicQuality;
+  onToggleCinematicQuality: () => void;
+  faceMorphEnabled: boolean;
+  onToggleFaceMorph: () => void;
 }
 
 export const ControlDock: React.FC<ControlDockProps> = ({
@@ -65,6 +71,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   isChantPrimed,
   lastTranscript,
   isClashActive,
+  cinematicQuality,
+  onToggleCinematicQuality,
+  faceMorphEnabled,
+  onToggleFaceMorph,
 }) => {
   const [isGridOpen, setIsGridOpen] = useState(false);
   const [isDimmed, setIsDimmed] = useState(false);
@@ -292,6 +302,38 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         >
           <Hand className="w-3.5 h-3.5 text-indigo-400" />
           <span className="hidden lg:inline">Custom</span>
+        </button>
+
+        {/* Cinematic FX Quality Toggle (Ultra / Balanced) */}
+        <button
+          type="button"
+          onClick={onToggleCinematicQuality}
+          className={`flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
+            cinematicQuality === 'ULTRA'
+              ? 'bg-fuchsia-950/40 border-fuchsia-500/60 text-fuchsia-300 shadow-[0_0_10px_rgba(217,70,239,0.2)]'
+              : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
+          }`}
+          title={`Cinematic FX Quality: ${cinematicQuality === 'ULTRA' ? 'Ultra' : 'Balanced'}`}
+        >
+          <Sparkles className={`w-3.5 h-3.5 ${cinematicQuality === 'ULTRA' ? 'text-fuchsia-400' : 'text-neutral-400'}`} />
+          <span className="hidden lg:inline">
+            FX: {cinematicQuality === 'ULTRA' ? 'Ultra' : 'Balanced'}
+          </span>
+        </button>
+
+        {/* Face Morph Toggle */}
+        <button
+          type="button"
+          onClick={onToggleFaceMorph}
+          className={`flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
+            faceMorphEnabled
+              ? 'bg-sky-950/40 border-sky-500/60 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.2)]'
+              : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
+          }`}
+          title={`Face Morph: ${faceMorphEnabled ? 'ON' : 'OFF'}`}
+        >
+          <Eye className={`w-3.5 h-3.5 ${faceMorphEnabled ? 'text-sky-400' : 'text-neutral-400'}`} />
+          <span className="hidden lg:inline">Face Morph</span>
         </button>
 
         {/* Dispel Button */}

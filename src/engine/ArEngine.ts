@@ -1,11 +1,30 @@
-import { CustomSign, DOMAIN_METADATA, DomainId, EngineSnapshot, HandLandmarks } from '../types/domain';
+import {
+  CinematicQuality,
+  CustomSign,
+  DOMAIN_METADATA,
+  DomainId,
+  EngineSnapshot,
+  FaceData,
+  HandLandmarks,
+} from '../types/domain';
+import { domainVoiceMixer } from '../audio/domainVoice';
 import { soundEngine, SoundEngine } from '../audio/soundEngine';
 import { VoiceAction, VoiceCommandsController } from '../audio/voiceCommands';
-import { Compositor } from '../render/compositor';
 import { DomainRenderer } from '../render/domains';
 import { ParticleSystem } from '../render/particles';
+import { WebGLCompositeRenderer } from '../render/webglComposite';
+import { WebGLFaceVfxRenderer } from '../render/webglFaceVfx';
 import { evaluateAllGestures, GestureHysteresisEngine } from '../vision/gestures';
 import { MediaPipeVision, visionEngine } from '../vision/mediapipe';
+
+const HAND_CONNECTIONS: [number, number][] = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
 
 export interface ArEngineOptions {
   canvas: HTMLCanvasElement;
@@ -16,12 +35,23 @@ export interface ArEngineOptions {
 
 export class ArEngine {
   private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
   private readonly video: HTMLVideoElement;
   private readonly onSnapshot?: (snapshot: EngineSnapshot) => void;
 
+  private gl: WebGL2RenderingContext | null = null;
+  private fallback2dCtx: CanvasRenderingContext2D | null = null;
+
+  // WebGL Renderers
+  private compositeRenderer: WebGLCompositeRenderer | null = null;
+  private faceVfxRenderer: WebGLFaceVfxRenderer | null = null;
+
+  // Offscreen 2D art canvases
+  private readonly bgCanvas: HTMLCanvasElement;
+  private readonly bgCtx: CanvasRenderingContext2D;
+  private readonly overlayCanvas: HTMLCanvasElement;
+  private readonly overlayCtx: CanvasRenderingContext2D;
+
   private readonly vision: MediaPipeVision;
-  private readonly compositor: Compositor;
   private readonly domainRenderer: DomainRenderer;
   private readonly particles: ParticleSystem;
   private readonly hysteresis: GestureHysteresisEngine;
@@ -50,6 +80,10 @@ export class ArEngine {
   private isChantPrimed = false;
   private lastTranscript = '';
 
+  // Quality & Face Morphing Controls
+  private cinematicQuality: CinematicQuality = 'ULTRA';
+  private faceMorphEnabled = true;
+
   // Engine State
   private cameraReady = false;
   private simulationMode = false;
@@ -69,22 +103,53 @@ export class ArEngine {
   private clashDomainLeft: DomainId = 'UNLIMITED_VOID';
   private clashDomainRight: DomainId = 'MALEVOLENT_SHRINE';
 
-  // Hand tracking history for velocity calculation
+  // Vision tracking results (Decoupled ~28 FPS)
   private prevHandTips: { x: number; y: number }[] = [];
   private latestHands: HandLandmarks[] = [];
+  private latestFace: FaceData | null = null;
   private isVisionProcessing = false;
 
   constructor(options: ArEngineOptions) {
     this.canvas = options.canvas;
-    const ctx = this.canvas.getContext('2d', { alpha: false });
-    if (!ctx) throw new Error('Failed to acquire 2D context from canvas');
-    this.ctx = ctx;
     this.video = options.video;
     this.onSnapshot = options.onSnapshot;
     this.customSigns = options.customSigns || [];
 
+    // Attempt WebGL2 Context initialization with high-performance flags
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+
+    if (gl) {
+      this.gl = gl;
+      this.compositeRenderer = new WebGLCompositeRenderer(gl);
+      this.faceVfxRenderer = new WebGLFaceVfxRenderer(gl);
+    } else {
+      console.warn('WebGL2 unavailable, falling back to 2D canvas context');
+      const ctx = this.canvas.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error('Failed to acquire canvas context');
+      this.fallback2dCtx = ctx;
+    }
+
+    // Offscreen 2D Art Canvases (Background and Overlay layers)
+    this.bgCanvas = document.createElement('canvas');
+    this.bgCanvas.width = 1280;
+    this.bgCanvas.height = 720;
+    const bgCtx = this.bgCanvas.getContext('2d', { alpha: false });
+    if (!bgCtx) throw new Error('Failed to create background offscreen context');
+    this.bgCtx = bgCtx;
+
+    this.overlayCanvas = document.createElement('canvas');
+    this.overlayCanvas.width = 1280;
+    this.overlayCanvas.height = 720;
+    const ovCtx = this.overlayCanvas.getContext('2d', { alpha: true });
+    if (!ovCtx) throw new Error('Failed to create overlay offscreen context');
+    this.overlayCtx = ovCtx;
+
     this.vision = visionEngine;
-    this.compositor = new Compositor();
     this.domainRenderer = new DomainRenderer();
     this.particles = new ParticleSystem();
     this.hysteresis = new GestureHysteresisEngine();
@@ -120,6 +185,10 @@ export class ArEngine {
         const micOk = await this.sound.initMicrophone();
         this.micActive = micOk;
       }
+      const audioCtx = this.sound.getAudioContext();
+      if (audioCtx) {
+        domainVoiceMixer.init(audioCtx);
+      }
     } catch (err) {
       console.warn('Vision init failed, falling back to Simulation Mode:', err);
       this.simulationMode = true;
@@ -136,11 +205,9 @@ export class ArEngine {
 
     let stream: MediaStream | null = null;
     try {
-      // 1. Try simplified unified video + audio request (laptop-friendly)
       stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
     } catch {
       try {
-        // 2. Fallback to video-only if audio/microphone is blocked or unavailable
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (camErr) {
         console.warn('Webcam permission denied or unavailable:', camErr);
@@ -167,7 +234,6 @@ export class ArEngine {
     this.cameraReady = true;
     this.simulationMode = false;
 
-    // Use existing audio track directly if present
     const micOk = await this.sound.initMicrophone(stream);
     this.micActive = micOk;
   }
@@ -190,16 +256,34 @@ export class ArEngine {
   }
 
   public async unlockAudio(): Promise<boolean> {
-    return await this.sound.unlock();
+    const ok = await this.sound.unlock();
+    const audioCtx = this.sound.getAudioContext();
+    if (audioCtx) {
+      domainVoiceMixer.init(audioCtx);
+      await domainVoiceMixer.unlock();
+    }
+    return ok;
   }
 
   public toggleVoice(): boolean {
-    this.sound.unlock();
+    this.unlockAudio();
     return this.voiceController.toggle();
   }
 
+  public toggleCinematicQuality(): CinematicQuality {
+    this.cinematicQuality = this.cinematicQuality === 'ULTRA' ? 'BALANCED' : 'ULTRA';
+    this.pushSnapshot(true);
+    return this.cinematicQuality;
+  }
+
+  public toggleFaceMorph(): boolean {
+    this.faceMorphEnabled = !this.faceMorphEnabled;
+    this.pushSnapshot(true);
+    return this.faceMorphEnabled;
+  }
+
   public triggerDomainByVoice(domainId: DomainId): void {
-    this.sound.unlock();
+    this.unlockAudio();
     this.forceActiveDomain(domainId);
   }
 
@@ -213,17 +297,20 @@ export class ArEngine {
     this.domainRenderer.triggerScreenShake(32);
     this.sound.playBlackFlash();
 
+    // Trigger MAPPA impact frames and chromatic shock
+    if (this.compositeRenderer) {
+      this.compositeRenderer.triggerImpactFrames();
+    }
+
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
 
-    // Expanding dark-red & crimson distortion shockwave rings
     this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.72, '#dc2626');
     this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.45, '#000000');
     setTimeout(() => {
       this.particles.emitShockwave(cx, cy, Math.max(this.canvas.width, this.canvas.height) * 0.58, '#ef4444');
     }, 80);
 
-    // Radial Black Flash jagged branching lightning strikes
     for (let b = 0; b < 10; b++) {
       const angle = (b * Math.PI * 2) / 10 + (Math.random() - 0.5) * 0.35;
       const dist = 220 + Math.random() * 380;
@@ -245,6 +332,7 @@ export class ArEngine {
       this.clashRatio = 0.5;
       this.domainRenderer.triggerScreenShake(20);
       this.sound.playDomainSoundscape('UNLIMITED_VOID');
+      domainVoiceMixer.playDomainActivation('UNLIMITED_VOID');
     }
     this.pushSnapshot(true);
   }
@@ -285,8 +373,12 @@ export class ArEngine {
     this.isClashActive = false;
     this.hysteresis.setActiveDomain(domain);
     if (domain !== 'NONE') {
-      this.domainRenderer.triggerScreenShake(16);
+      this.domainRenderer.triggerScreenShake(18);
       this.sound.playDomainSoundscape(domain);
+      domainVoiceMixer.playDomainActivation(domain);
+      if (this.compositeRenderer) {
+        this.compositeRenderer.triggerImpactFrames();
+      }
     }
     this.pushSnapshot(true);
   }
@@ -306,16 +398,19 @@ export class ArEngine {
         this.forceActiveDomain('NONE');
         break;
       case 'CHANT_PRIMED':
-        // If hand sign is already held during chant, trigger immediately
         this.pushSnapshot(true);
         break;
     }
   };
 
+  /**
+   * Main 60 FPS Render & Simulation Loop
+   */
   private loop = (now: number): void => {
     if (!this.isRunning) return;
 
     const dt = Math.min((now - this.lastFrameTime) / 1000, 0.1);
+    const frameTimeMs = now - this.lastFrameTime;
     this.lastFrameTime = now;
 
     // 1. FPS Calculation
@@ -329,14 +424,22 @@ export class ArEngine {
     // 2. Poll Audio / Mic Metrics
     this.micLevel = this.sound.updateVocalMetrics();
 
-    // 3. Vision Detection & Segmentation (Decoupled & Asynchronous outside rAF)
+    // 3. Vision Detection & Segmentation (Decoupled async loop ~28 FPS)
     if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2) {
-      this.compositor.updateWebcamFrame(this.video);
       this.triggerAsyncVision();
     }
+
     const hands = this.latestHands;
     const width = this.canvas.width;
     const height = this.canvas.height;
+
+    // Sync offscreen dimensions
+    if (this.bgCanvas.width !== width || this.bgCanvas.height !== height) {
+      this.bgCanvas.width = width;
+      this.bgCanvas.height = height;
+      this.overlayCanvas.width = width;
+      this.overlayCanvas.height = height;
+    }
 
     // 4. Two-Player Domain Clash Evaluation
     this.evaluateTwoPlayerClash(hands);
@@ -344,21 +447,22 @@ export class ArEngine {
     // 5. Gesture Evaluation & Temporal Hysteresis
     const matches = evaluateAllGestures(hands, this.customSigns);
     const topMatch = matches.length > 0 ? matches[0] : null;
-
     const { chargeProgress, chargingDomain, activeDomain } = this.hysteresis.update(topMatch, now);
 
-    // Update continuous procedural Charge Hum
     this.sound.updateChargeHum(chargeProgress);
 
-    // Play domain soundscape immediately upon domain activation transition
+    // Play domain activation voice line + soundscape upon domain transition
     if (activeDomain !== this.prevActiveDomain && activeDomain !== 'NONE') {
-      this.domainRenderer.triggerScreenShake(18);
+      this.domainRenderer.triggerScreenShake(20);
       this.sound.playDomainSoundscape(activeDomain);
+      domainVoiceMixer.playDomainActivation(activeDomain);
+      if (this.compositeRenderer) {
+        this.compositeRenderer.triggerImpactFrames();
+      }
     }
     this.prevActiveDomain = activeDomain;
 
-    // 6. Vocal-Peak Black Flash Timing check:
-    // When Charge Ring hits 100% (chargeProgress >= 0.98) and a vocal peak occurs within ±350ms
+    // 6. Vocal-Peak Black Flash Timing check
     const vocalPeakTime = this.sound.getLastVocalPeakTime();
     if (
       chargeProgress >= 0.98 &&
@@ -369,10 +473,8 @@ export class ArEngine {
     }
     this.prevChargeProgress = chargeProgress;
 
-    // 7. Fingertip Velocity Tracking, Cursed Trails, and Black Flash
+    // 7. Fingertip Physics & Particles
     this.updateFingertipPhysics(hands, width, height, chargeProgress, activeDomain);
-
-    // 8. Update Particle Pool & Domain Animations
     this.particles.update(dt);
     this.domainRenderer.update(
       dt,
@@ -382,26 +484,67 @@ export class ArEngine {
       height
     );
 
-    // 9. Composite All Layers
-    this.compositor.composite(
-      this.ctx,
-      width,
-      height,
-      activeDomain,
-      chargingDomain,
-      chargeProgress,
-      now * 0.001,
-      this.domainRenderer,
-      this.particles,
-      hands,
-      this.micLevel,
-      this.simulationMode,
-      this.showLandmarks,
-      this.isClashActive,
-      this.clashRatio,
-      this.clashDomainLeft,
-      this.clashDomainRight
-    );
+    // 8. Render Offscreen 2D Art Layers (Background & Overlays)
+    this.render2dBackground(width, height, activeDomain, now * 0.001);
+    this.render2dOverlays(width, height, activeDomain, chargingDomain, chargeProgress, hands, now * 0.001);
+
+    // 9. WebGL2 GPU Face Mesh VFX & Film-Grade Post Compositing
+    if (this.gl && this.compositeRenderer) {
+      // Adaptive Quality Guard
+      this.compositeRenderer.updateAdaptiveQuality(frameTimeMs);
+
+      // Upload webcam frame to GPU
+      if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2) {
+        this.compositeRenderer.uploadWebcam(this.video);
+      }
+
+      // Upload offscreen 2D art layers to GPU textures
+      this.compositeRenderer.uploadCanvasTexture(this.bgCanvas, 'DOMAIN_BG');
+      this.compositeRenderer.uploadCanvasTexture(this.overlayCanvas, 'OVERLAY');
+
+      // Render 3D Face Mesh & Eye VFX to face FBO
+      if (this.faceVfxRenderer && this.compositeRenderer.faceVfxFbo) {
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.compositeRenderer.faceVfxFbo);
+        gl.viewport(0, 0, width, height);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+
+        if (this.faceMorphEnabled && this.latestFace) {
+          this.faceVfxRenderer.updateLandmarks(this.latestFace);
+          this.faceVfxRenderer.render(
+            width,
+            height,
+            this.compositeRenderer.webcamTex!,
+            this.compositeRenderer.hairMaskTex!,
+            activeDomain,
+            activeDomain !== 'NONE' ? 1.0 : chargeProgress,
+            now * 0.001,
+            this.latestFace
+          );
+        }
+      }
+
+      // Run Film-Grade Composite, Volumetric Light Wrap, Bloom, and Post-Processing Pass
+      const headX = this.latestFace ? this.latestFace.headX : 0;
+      const headY = this.latestFace ? this.latestFace.headY : 0;
+
+      this.compositeRenderer.compositeAndPostProcess(
+        this.canvas,
+        this.isClashActive ? this.clashDomainLeft : activeDomain,
+        activeDomain !== 'NONE' ? 1.0 : chargeProgress,
+        now * 0.001,
+        headX,
+        headY,
+        this.simulationMode,
+        this.cinematicQuality === 'ULTRA',
+        dt
+      );
+    } else if (this.fallback2dCtx) {
+      // 2D Fallback
+      this.fallback2dCtx.drawImage(this.bgCanvas, 0, 0);
+      this.fallback2dCtx.drawImage(this.overlayCanvas, 0, 0);
+    }
 
     // 10. Throttled Snapshot Push to React (~10 Hz)
     if (now - this.lastSnapshotTime >= this.SNAPSHOT_INTERVAL_MS) {
@@ -413,10 +556,194 @@ export class ArEngine {
   };
 
   /**
-   * Two-Player Clash Detection:
-   * Triggers when Left player (x < 0.5) and Right player (x >= 0.5) simultaneously
-   * hold two different valid domain signs.
+   * Decoupled asynchronous vision loop (~28 FPS).
    */
+  private triggerAsyncVision(): void {
+    if (this.isVisionProcessing || !this.cameraReady || this.simulationMode || this.video.readyState < 2) {
+      return;
+    }
+    this.isVisionProcessing = true;
+
+    setTimeout(() => {
+      try {
+        if (!this.isRunning || this.video.readyState < 2) return;
+        const vNow = performance.now();
+
+        // 1. Hand tracking
+        this.latestHands = this.vision.detectHands(this.video, vNow);
+
+        // 2. Multiclass Segmentation
+        const seg = this.vision.segmentFrame(this.video, vNow);
+        if (seg && this.compositeRenderer) {
+          this.compositeRenderer.uploadMask(seg.foregroundMask, seg.width, seg.height, false);
+          if (seg.hairMask) {
+            this.compositeRenderer.uploadMask(seg.hairMask, seg.width, seg.height, true);
+          }
+        }
+
+        // 3. 3D Face Tracking & 478 Landmarks
+        const face = this.vision.detectFace(this.video, vNow);
+        this.latestFace = face;
+      } catch (err) {
+        console.warn('Async vision detection error:', err);
+      } finally {
+        this.isVisionProcessing = false;
+      }
+    }, 0);
+  }
+
+  private render2dBackground(width: number, height: number, domain: DomainId, time: number): void {
+    const ctx = this.bgCtx;
+    ctx.save();
+
+    if (this.domainRenderer.screenShake.intensity > 0) {
+      ctx.translate(this.domainRenderer.screenShake.x, this.domainRenderer.screenShake.y);
+    }
+
+    if (this.isClashActive) {
+      const splitX = width * this.clashRatio;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, height);
+      ctx.clip();
+      this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainLeft, time);
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(splitX, 0, width - splitX, height);
+      ctx.clip();
+      this.domainRenderer.renderBackground(ctx, width, height, this.clashDomainRight, time);
+      ctx.restore();
+    } else if (domain !== 'NONE') {
+      this.domainRenderer.renderBackground(ctx, width, height, domain, time);
+    } else {
+      ctx.fillStyle = '#050508';
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    ctx.restore();
+  }
+
+  private render2dOverlays(
+    width: number,
+    height: number,
+    activeDomain: DomainId,
+    chargingDomain: DomainId,
+    chargeProgress: number,
+    hands: HandLandmarks[],
+    time: number
+  ): void {
+    const ctx = this.overlayCtx;
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+
+    if (this.isClashActive) {
+      const splitX = width * this.clashRatio;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, height);
+      ctx.clip();
+      this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainLeft, time);
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(splitX, 0, width - splitX, height);
+      ctx.clip();
+      this.domainRenderer.renderForeground(ctx, width, height, this.clashDomainRight, time);
+      ctx.restore();
+
+      this.domainRenderer.renderClashBarrier(
+        ctx,
+        width,
+        height,
+        this.clashRatio,
+        time,
+        this.clashDomainLeft,
+        this.clashDomainRight
+      );
+    } else if (activeDomain !== 'NONE') {
+      this.domainRenderer.renderForeground(ctx, width, height, activeDomain, time);
+    }
+
+    // Draw active particle pool (fingertip trails, embers, lightning, sparks)
+    this.particles.draw(ctx);
+
+    // Draw hand landmarks skeleton if HUD enabled
+    if (this.showLandmarks && hands.length > 0) {
+      this.renderLandmarkSkeletons(ctx, hands, width, height, activeDomain);
+    }
+
+    // Draw Charge-up Ring around detected hands
+    const currentChargeDomain = chargingDomain !== 'NONE' ? chargingDomain : activeDomain;
+    if (chargeProgress > 0 && currentChargeDomain !== 'NONE' && hands.length > 0) {
+      const primaryHand = hands[0];
+      const center = {
+        x: primaryHand[9].x * width,
+        y: primaryHand[9].y * height,
+      };
+      this.domainRenderer.renderChargeRing(
+        ctx,
+        center,
+        chargeProgress,
+        currentChargeDomain,
+        this.micLevel,
+        time
+      );
+    }
+
+    ctx.restore();
+  }
+
+  private renderLandmarkSkeletons(
+    ctx: CanvasRenderingContext2D,
+    hands: HandLandmarks[],
+    width: number,
+    height: number,
+    domain: DomainId
+  ): void {
+    ctx.save();
+    const meta = DOMAIN_METADATA[domain];
+    const glowColor = meta ? meta.accentColor : 'rgba(168, 85, 247, 0.75)';
+
+    for (const hand of hands) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 2;
+
+      for (const [i, j] of HAND_CONNECTIONS) {
+        if (!hand[i] || !hand[j]) continue;
+        ctx.beginPath();
+        ctx.moveTo(hand[i].x * width, hand[i].y * height);
+        ctx.lineTo(hand[j].x * width, hand[j].y * height);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < hand.length; k++) {
+        const pt = hand[k];
+        const isTip = k === 4 || k === 8 || k === 12 || k === 16 || k === 20;
+        const px = pt.x * width;
+        const py = pt.y * height;
+
+        ctx.beginPath();
+        ctx.fillStyle = glowColor;
+        ctx.globalAlpha = 0.55;
+        ctx.arc(px, py, isTip ? 8 : 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.fillStyle = isTip ? '#ffffff' : glowColor;
+        ctx.globalAlpha = 0.95;
+        ctx.arc(px, py, isTip ? 4 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   private evaluateTwoPlayerClash(hands: HandLandmarks[]): void {
     if (hands.length < 2) return;
 
@@ -435,49 +762,16 @@ export class ArEngine {
           this.isClashActive = true;
           this.domainRenderer.triggerScreenShake(22);
           this.sound.playDomainSoundscape(validLeft.domainId);
+          domainVoiceMixer.playDomainActivation(validLeft.domainId);
         }
         this.clashDomainLeft = validLeft.domainId;
         this.clashDomainRight = validRight.domainId;
 
-        // Dynamic barrier position based on average hand positions
         const avgLeftX = leftHands.reduce((acc, h) => acc + h[9].x, 0) / leftHands.length;
         const avgRightX = rightHands.reduce((acc, h) => acc + h[9].x, 0) / rightHands.length;
-        const targetRatio = (avgLeftX + avgRightX) / 2;
-        this.clashRatio = Math.max(0.25, Math.min(0.75, targetRatio));
+        this.clashRatio = Math.max(0.25, Math.min(0.75, (avgLeftX + avgRightX) / 2));
       }
     }
-  }
-
-  /**
-   * Asynchronous decoupled vision detection loop.
-   * Runs outside requestAnimationFrame so rendering stays pinned at 60 FPS.
-   */
-  private triggerAsyncVision(): void {
-    if (this.isVisionProcessing || !this.cameraReady || this.simulationMode || this.video.readyState < 2) {
-      return;
-    }
-    this.isVisionProcessing = true;
-
-    setTimeout(() => {
-      try {
-        if (!this.isRunning || this.video.readyState < 2) return;
-        const vNow = performance.now();
-
-        // 1. Hand tracking
-        const hands = this.vision.detectHands(this.video, vNow);
-        this.latestHands = hands;
-
-        // 2. Selfie segmentation
-        const segResult = this.vision.segment(this.video, vNow);
-        if (segResult?.confidenceMasks && segResult.confidenceMasks.length > 0) {
-          this.compositor.updateSegmentationMask(segResult.confidenceMasks[0], this.invertMask);
-        }
-      } catch (err) {
-        console.warn('Async vision detection error:', err);
-      } finally {
-        this.isVisionProcessing = false;
-      }
-    }, 0);
   }
 
   private updateFingertipPhysics(
@@ -522,7 +816,6 @@ export class ArEngine {
         }
       }
 
-      // Continuous rising cursed energy flame wisps from hands when charging or active
       if ((chargeProgress > 0.05 || activeDomain !== 'NONE') && currentTips.length > 0 && Math.random() < 0.65) {
         const randomTip = currentTips[Math.floor(Math.random() * currentTips.length)];
         const targetD = activeDomain !== 'NONE' ? activeDomain : 'UNLIMITED_VOID';
@@ -576,6 +869,9 @@ export class ArEngine {
       isChantPrimed: this.isChantPrimed,
       lastTranscript: this.lastTranscript,
       latestMatches,
+      cinematicQuality: this.cinematicQuality,
+      faceMorphEnabled: this.faceMorphEnabled,
+      faceData: this.latestFace,
     };
 
     this.onSnapshot(snapshot);
@@ -585,11 +881,14 @@ export class ArEngine {
     this.stop();
     this.voiceController.destroy();
     this.sound.destroy();
+    domainVoiceMixer.destroy();
     if (this.video.srcObject) {
       const stream = this.video.srcObject as MediaStream;
       stream.getTracks().forEach((track) => track.stop());
       this.video.srcObject = null;
     }
     this.vision.close();
+    this.compositeRenderer?.destroy();
+    this.faceVfxRenderer?.destroy();
   }
 }
