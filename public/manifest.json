@@ -1,0 +1,26 @@
+{
+  "name": "RYŌIKI TENKAI AR | 領域展開",
+  "short_name": "領域展開 AR",
+  "description": "Interactive Jujutsu Kaisen Domain Expansion AR web app with hand-sign recognition, procedural audio, and 13 canonical domains.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#050508",
+  "theme_color": "#050508",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["entertainment", "lifestyle"],
+  "lang": "en-US"
+}
