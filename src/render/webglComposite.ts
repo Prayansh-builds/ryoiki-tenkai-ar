@@ -161,20 +161,82 @@ in vec2 vUv;
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform vec2 uResolution;
+uniform int uDomainId;
 uniform float uTime;
 uniform float uAberrationStrength;
 uniform float uHeatShimmer;
 uniform float uImpactTime; // > 0 triggers MAPPA impact frames (total 110ms)
+uniform float uActivationShock; // 1.0 -> 0.0 decaying shockwave & radial speed lines
 uniform bool uCinematicFxUltra;
 
 out vec4 fragColor;
 
+vec3 applyDomainColorGrading(vec3 col, int domainId) {
+  // High-contrast anime S-curve base
+  vec3 graded = smoothstep(0.02, 0.98, col);
+  float lum = dot(graded, vec3(0.299, 0.587, 0.114));
+
+  if (domainId == 1) {
+    // Unlimited Void: deep cosmic cyan/indigo contrast
+    graded = mix(graded * vec3(0.85, 0.95, 1.18), graded * 1.15, smoothstep(0.4, 0.9, lum));
+  } else if (domainId == 2) {
+    // Malevolent Shrine: stark crimson & obsidian ink
+    graded = mix(graded * vec3(1.12, 0.72, 0.72), graded * vec3(1.25, 0.85, 0.85), lum);
+  } else if (domainId == 3) {
+    // Chimera Shadow Garden: deep abyssal violet shadows + gold highlights
+    graded = mix(graded * vec3(0.75, 0.72, 1.1), graded * vec3(1.1, 1.05, 1.2), lum);
+  } else if (domainId == 4) {
+    // Idle Death Gamble: neon magenta & gold vibrancy
+    graded = pow(graded, vec3(0.92)) * vec3(1.12, 1.02, 1.15);
+  } else if (domainId == 5) {
+    // Coffin of the Iron Mountain: scorching magma amber contrast
+    graded = graded * vec3(1.22, 0.92, 0.75);
+  } else if (domainId == 6) {
+    // Self-Embodiment of Perfection: eerie pale-violet contrast
+    graded = graded * vec3(1.06, 0.88, 1.18);
+  } else if (domainId == 7) {
+    // Womb Profusion: dark plum/indigo horror grading
+    graded = graded * vec3(0.92, 0.85, 1.15);
+  } else if (domainId == 8) {
+    // Authentic Mutual Love: twilight rose-crimson
+    graded = graded * vec3(1.15, 0.92, 1.04);
+  } else if (domainId == 9) {
+    // Deadly Sentencing: noir monochrome-gold courtroom
+    vec3 mono = vec3(lum);
+    graded = mix(mono, graded * vec3(1.15, 1.02, 0.78), 0.55);
+  } else if (domainId == 10) {
+    // Captivating Skandha: saturated tropical sunset & cyan
+    graded = pow(graded, vec3(0.95)) * vec3(1.08, 1.06, 1.12);
+  } else if (domainId == 11) {
+    // Time Cell Moon Palace: deep violet & crimson 24-FPS contrast
+    graded = graded * vec3(1.08, 0.86, 1.18);
+  } else if (domainId == 12) {
+    // Threefold Affliction: stark silver-white & pitch-black
+    graded = mix(graded, vec3(lum) * 1.12, 0.45);
+  } else if (domainId == 13) {
+    // Soul Sanctuary: warm golden-hour amber
+    graded = graded * vec3(1.16, 1.02, 0.84);
+  }
+  return clamp(graded, 0.0, 1.0);
+}
+
 void main() {
   vec2 uv = vUv;
 
+  // 0. Activation Shockwave Ring & Zoom Recoil
+  vec2 centeredUv = uv - vec2(0.5);
+  float radialDist = length(centeredUv);
+  if (uActivationShock > 0.005) {
+    float waveRadius = (1.0 - uActivationShock) * 0.85;
+    float ring = exp(-pow((radialDist - waveRadius) * 14.0, 2.0)) * uActivationShock;
+    uv -= normalize(centeredUv + vec2(0.0001)) * ring * 0.045;
+    // Subtle radial zoom recoil
+    uv = vec2(0.5) + (uv - vec2(0.5)) * (1.0 - uActivationShock * 0.035);
+  }
+
   // 1. Heat-Shimmer Distortion for Shrine & Volcano
   if (uHeatShimmer > 0.01) {
-    float wave = sin(uv.y * 42.0 + uTime * 8.0) * cos(uv.x * 28.0 + uTime * 5.0) * 0.0035 * uHeatShimmer;
+    float wave = sin(uv.y * 42.0 + uTime * 8.0) * cos(uv.x * 28.0 + uTime * 5.0) * 0.004 * uHeatShimmer;
     uv.x += wave;
   }
 
@@ -205,7 +267,7 @@ void main() {
   // 3. Radial Chromatic Aberration
   vec2 dir = uv - vec2(0.5);
   float dist = length(dir);
-  float abb = uAberrationStrength * dist * 0.025;
+  float abb = (uAberrationStrength + uActivationShock * 0.6) * dist * 0.025;
 
   float r = texture(uScene, uv - dir * abb).r;
   float g = texture(uScene, uv).g;
@@ -218,7 +280,20 @@ void main() {
     color += bloom * 1.35;
   }
 
-  // 5. Subtle Animated 35mm Film Grain
+  // 5. High-Contrast Anime Color Grading per Domain
+  if (uDomainId > 0) {
+    color = applyDomainColorGrading(color, uDomainId);
+  }
+
+  // 6. Activation Radial Speed Lines
+  if (uActivationShock > 0.02) {
+    float angle = atan(dir.y, dir.x);
+    float rays = pow(abs(sin(angle * 48.0 + uTime * 10.0)), 12.0);
+    float edgeMask = smoothstep(0.18, 0.72, dist);
+    color += vec3(1.0) * rays * edgeMask * uActivationShock * 0.55;
+  }
+
+  // 7. Subtle Animated 35mm Film Grain
   float noise = fract(sin(dot(uv * (uTime + 1.0), vec2(12.9898, 78.233))) * 43758.5453);
   color += (noise - 0.5) * 0.032;
 
@@ -316,6 +391,7 @@ export class WebGLCompositeRenderer {
   // FX Timing
   private impactTimer = 0.0;
   private chromaticAberration = 0.0;
+  private activationShock = 0.0;
 
   // Offscreen dimensions
   private fboWidth = 1280;
@@ -506,11 +582,12 @@ export class WebGLCompositeRenderer {
   }
 
   /**
-   * Triggers the MAPPA impact frame sequence (110ms total).
+   * Triggers the MAPPA impact frame sequence (110ms total) and activation shockwave.
    */
   public triggerImpactFrames(): void {
     this.impactTimer = 0.110;
     this.chromaticAberration = 1.0;
+    this.activationShock = 1.0;
   }
 
   /**
@@ -556,6 +633,9 @@ export class WebGLCompositeRenderer {
     }
     if (this.chromaticAberration > 0) {
       this.chromaticAberration = Math.max(0, this.chromaticAberration - dt * 2.5);
+    }
+    if (this.activationShock > 0) {
+      this.activationShock = Math.max(0, this.activationShock - dt * 1.65);
     }
 
     const targetW = Math.floor(targetCanvas.width * this.resolutionScale);
@@ -639,10 +719,12 @@ export class WebGLCompositeRenderer {
       this.bindTex(1, this.bloomTexB || this.sceneTex!, 'uBloom', this.postProg);
 
       gl.uniform2f(gl.getUniformLocation(this.postProg, 'uResolution'), targetCanvas.width, targetCanvas.height);
+      gl.uniform1i(gl.getUniformLocation(this.postProg, 'uDomainId'), this.getDomainNumericId(activeDomain));
       gl.uniform1f(gl.getUniformLocation(this.postProg, 'uTime'), time);
       gl.uniform1f(gl.getUniformLocation(this.postProg, 'uAberrationStrength'), this.chromaticAberration);
       gl.uniform1f(gl.getUniformLocation(this.postProg, 'uHeatShimmer'), isShrineOrVolcano ? 1.0 : 0.0);
       gl.uniform1f(gl.getUniformLocation(this.postProg, 'uImpactTime'), this.impactTimer);
+      gl.uniform1f(gl.getUniformLocation(this.postProg, 'uActivationShock'), this.activationShock);
       gl.uniform1i(gl.getUniformLocation(this.postProg, 'uCinematicFxUltra'), ultraQuality ? 1 : 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);

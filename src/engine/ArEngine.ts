@@ -638,6 +638,16 @@ export class ArEngine {
     ctx.clearRect(0, 0, width, height);
     ctx.save();
 
+    if (this.simulationMode && activeDomain !== 'NONE') {
+      this.domainRenderer.renderSimulationSilhouette(
+        ctx,
+        width,
+        height,
+        this.isClashActive ? this.clashDomainLeft : activeDomain,
+        time
+      );
+    }
+
     if (this.isClashActive) {
       const splitX = width * this.clashRatio;
       ctx.save();
