@@ -81,3 +81,31 @@
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-transparent;
   }
 }
+
+/* ── Mobile Safe-Area & Viewport Fixes ─────────────────────────────── */
+:root {
+  /* Use dvh (dynamic viewport height) so mobile address bars are excluded */
+  --app-height: 100dvh;
+}
+
+html, body, #root {
+  height: 100%;
+  height: 100dvh;
+  /* Prevent overscroll bounce on iOS */
+  overscroll-behavior: none;
+  -webkit-overflow-scrolling: auto;
+}
+
+/* Prevent iOS Safari elastic bounce on main app shell */
+body {
+  position: fixed;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* ── Touch target minimum 44px for accessibility ───────────────────── */
+button, [role="button"] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  min-height: 44px;
+}

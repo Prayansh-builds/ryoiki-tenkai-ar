@@ -82,7 +82,7 @@ export class ArEngine {
 
   // Quality & Face Morphing Controls
   private cinematicQuality: CinematicQuality = 'ULTRA';
-  private faceMorphEnabled = true;
+  private faceMorphEnabled = false; // Default OFF – enabled only when a Domain is active
 
   // Engine State
   private cameraReady = false;
@@ -109,11 +109,28 @@ export class ArEngine {
   private latestFace: FaceData | null = null;
   private isVisionProcessing = false;
 
+  // Mobile detection & AI throttling
+  private readonly isMobile: boolean;
+  private lastHandInferenceTime = 0;
+  private lastFaceInferenceTime = 0;
+  private inferenceRoundRobin = 0; // 0 = hands turn, 1 = face turn
+  private readonly MOBILE_INFERENCE_INTERVAL_MS = 66; // ~15 FPS cap on mobile
+
   constructor(options: ArEngineOptions) {
     this.canvas = options.canvas;
     this.video = options.video;
     this.onSnapshot = options.onSnapshot;
     this.customSigns = options.customSigns || [];
+
+    // Detect mobile viewport or touch device
+    this.isMobile =
+      window.innerWidth < 768 ||
+      navigator.maxTouchPoints > 0 ||
+      /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+
+    if (this.isMobile) {
+      this.cinematicQuality = 'BALANCED'; // Disable multi-pass bloom on mobile
+    }
 
     // Attempt WebGL2 Context initialization with high-performance flags
     const gl = this.canvas.getContext('webgl2', {
@@ -135,16 +152,20 @@ export class ArEngine {
     }
 
     // Offscreen 2D Art Canvases (Background and Overlay layers)
+    // On mobile: use 720×1280 (portrait) offscreen canvases at half resolution
+    const offW = this.isMobile ? 720 : 1280;
+    const offH = this.isMobile ? 1280 : 720;
+
     this.bgCanvas = document.createElement('canvas');
-    this.bgCanvas.width = 1280;
-    this.bgCanvas.height = 720;
+    this.bgCanvas.width = offW;
+    this.bgCanvas.height = offH;
     const bgCtx = this.bgCanvas.getContext('2d', { alpha: false });
     if (!bgCtx) throw new Error('Failed to create background offscreen context');
     this.bgCtx = bgCtx;
 
     this.overlayCanvas = document.createElement('canvas');
-    this.overlayCanvas.width = 1280;
-    this.overlayCanvas.height = 720;
+    this.overlayCanvas.width = offW;
+    this.overlayCanvas.height = offH;
     const ovCtx = this.overlayCanvas.getContext('2d', { alpha: true });
     if (!ovCtx) throw new Error('Failed to create overlay offscreen context');
     this.overlayCtx = ovCtx;
@@ -179,7 +200,7 @@ export class ArEngine {
 
   public async init(): Promise<void> {
     try {
-      await this.vision.initialize();
+      await this.vision.initialize({ mobileMode: this.isMobile });
       await this.setupCamera();
       if (!this.micActive) {
         const micOk = await this.sound.initMicrophone();
@@ -203,11 +224,31 @@ export class ArEngine {
       return;
     }
 
+    // Mobile-optimised constraints: cap to 640x480@30fps to avoid 4K raw frames
+    const mobileConstraints: MediaStreamConstraints = {
+      video: {
+        facingMode: 'user',
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 30 },
+      },
+      audio: false,
+    };
+
+    // Desktop fallback also tries to get audio for voice commands
+    const desktopConstraints: MediaStreamConstraints = {
+      video: true,
+      audio: true,
+    };
+
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      stream = await navigator.mediaDevices.getUserMedia(
+        this.isMobile ? mobileConstraints : desktopConstraints
+      );
     } catch {
       try {
+        // Retry without audio on desktop, or with relaxed video on mobile
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (camErr) {
         console.warn('Webcam permission denied or unavailable:', camErr);
@@ -224,18 +265,34 @@ export class ArEngine {
     }
 
     this.video.srcObject = stream;
+
+    // Wait for readyState >= 2 AND videoWidth > 0 before proceeding
     await new Promise<void>((resolve) => {
+      const checkReady = () => {
+        if (this.video.readyState >= 2 && this.video.videoWidth > 0) {
+          resolve();
+        } else {
+          this.video.addEventListener('canplay', checkReady, { once: true });
+        }
+      };
       this.video.onloadedmetadata = () => {
         this.video.play().catch(() => {});
-        resolve();
+        checkReady();
       };
     });
 
     this.cameraReady = true;
     this.simulationMode = false;
 
-    const micOk = await this.sound.initMicrophone(stream);
-    this.micActive = micOk;
+    // Reuse video stream's audio track if available; otherwise init mic separately
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length > 0) {
+      const micOk = await this.sound.initMicrophone(stream);
+      this.micActive = micOk;
+    } else {
+      const micOk = await this.sound.initMicrophone();
+      this.micActive = micOk;
+    }
   }
 
   public start(): void {
@@ -493,8 +550,19 @@ export class ArEngine {
       // Adaptive Quality Guard
       this.compositeRenderer.updateAdaptiveQuality(frameTimeMs);
 
-      // Upload webcam frame to GPU
-      if (this.cameraReady && !this.simulationMode && this.video.readyState >= 2) {
+      // Compute object-fit: cover scale & center-crop offsets for portrait/landscape alignment
+      const cover = this.computeCoverTransform(width, height);
+      const coverScale: [number, number] = [cover.scaleX, cover.scaleY];
+      const coverOffset: [number, number] = [cover.offsetX, cover.offsetY];
+      const hasMask = !this.isMobile;
+
+      // Upload webcam frame to GPU only when ready (keep previous valid frame otherwise)
+      if (
+        this.cameraReady &&
+        !this.simulationMode &&
+        this.video.readyState >= 2 &&
+        this.video.videoWidth > 0
+      ) {
         this.compositeRenderer.uploadWebcam(this.video);
       }
 
@@ -510,7 +578,9 @@ export class ArEngine {
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        if (this.faceMorphEnabled && this.latestFace) {
+        // Auto-enable Face FX when domain is active; keep OFF on standby
+        const shouldRunFaceVfx = this.faceMorphEnabled || activeDomain !== 'NONE';
+        if (shouldRunFaceVfx && this.latestFace) {
           this.faceVfxRenderer.updateLandmarks(this.latestFace);
           this.faceVfxRenderer.render(
             width,
@@ -520,7 +590,10 @@ export class ArEngine {
             activeDomain,
             activeDomain !== 'NONE' ? 1.0 : chargeProgress,
             now * 0.001,
-            this.latestFace
+            this.latestFace,
+            coverScale,
+            coverOffset,
+            hasMask
           );
         }
       }
@@ -528,6 +601,7 @@ export class ArEngine {
       // Run Film-Grade Composite, Volumetric Light Wrap, Bloom, and Post-Processing Pass
       const headX = this.latestFace ? this.latestFace.headX : 0;
       const headY = this.latestFace ? this.latestFace.headY : 0;
+      const ultraQuality = this.isMobile ? false : this.cinematicQuality === 'ULTRA';
 
       this.compositeRenderer.compositeAndPostProcess(
         this.canvas,
@@ -537,8 +611,11 @@ export class ArEngine {
         headX,
         headY,
         this.simulationMode,
-        this.cinematicQuality === 'ULTRA',
-        dt
+        ultraQuality,
+        dt,
+        coverScale,
+        coverOffset,
+        hasMask
       );
     } else if (this.fallback2dCtx) {
       // 2D Fallback
@@ -556,40 +633,126 @@ export class ArEngine {
   };
 
   /**
-   * Decoupled asynchronous vision loop (~28 FPS).
+   * Decoupled asynchronous vision loop.
+   * On mobile: alternating round-robin at ~15 FPS with isInferring mutex.
+   * On desktop: runs both hand + face + seg every available frame.
    */
   private triggerAsyncVision(): void {
-    if (this.isVisionProcessing || !this.cameraReady || this.simulationMode || this.video.readyState < 2) {
+    if (this.isVisionProcessing || !this.cameraReady || this.simulationMode || this.video.readyState < 2 || this.video.videoWidth === 0) {
       return;
     }
     this.isVisionProcessing = true;
 
     setTimeout(() => {
       try {
-        if (!this.isRunning || this.video.readyState < 2) return;
+        if (!this.isRunning || this.video.readyState < 2 || this.video.videoWidth === 0) return;
         const vNow = performance.now();
 
-        // 1. Hand tracking
-        this.latestHands = this.vision.detectHands(this.video, vNow);
-
-        // 2. Multiclass Segmentation
-        const seg = this.vision.segmentFrame(this.video, vNow);
-        if (seg && this.compositeRenderer) {
-          this.compositeRenderer.uploadMask(seg.foregroundMask, seg.width, seg.height, false);
-          if (seg.hairMask) {
-            this.compositeRenderer.uploadMask(seg.hairMask, seg.width, seg.height, true);
+        if (this.isMobile) {
+          // ---- MOBILE: alternating round-robin, capped at ~15 FPS ----
+          if (this.inferenceRoundRobin === 0) {
+            // Hands turn
+            if (vNow - this.lastHandInferenceTime >= this.MOBILE_INFERENCE_INTERVAL_MS) {
+              const rawHands = this.vision.detectHands(this.video, vNow);
+              this.latestHands = this.mapHandsToCanvas(rawHands);
+              this.lastHandInferenceTime = vNow;
+            }
+          } else {
+            // Face turn (no blendshapes on mobile to save compute)
+            if (vNow - this.lastFaceInferenceTime >= this.MOBILE_INFERENCE_INTERVAL_MS) {
+              const rawFace = this.vision.detectFace(this.video, vNow);
+              this.latestFace = this.mapFaceToCanvas(rawFace);
+              this.lastFaceInferenceTime = vNow;
+            }
           }
-        }
+          // Advance round-robin (skip segmentation on mobile entirely)
+          this.inferenceRoundRobin = (this.inferenceRoundRobin + 1) % 2;
+        } else {
+          // ---- DESKTOP: full pipeline every available frame ----
+          // 1. Hand tracking
+          this.latestHands = this.mapHandsToCanvas(this.vision.detectHands(this.video, vNow));
 
-        // 3. 3D Face Tracking & 478 Landmarks
-        const face = this.vision.detectFace(this.video, vNow);
-        this.latestFace = face;
+          // 2. Multiclass Segmentation
+          const seg = this.vision.segmentFrame(this.video, vNow);
+          if (seg && this.compositeRenderer) {
+            this.compositeRenderer.uploadMask(seg.foregroundMask, seg.width, seg.height, false);
+            if (seg.hairMask) {
+              this.compositeRenderer.uploadMask(seg.hairMask, seg.width, seg.height, true);
+            }
+          }
+
+          // 3. 3D Face Tracking & 478 Landmarks
+          this.latestFace = this.mapFaceToCanvas(this.vision.detectFace(this.video, vNow));
+        }
       } catch (err) {
         console.warn('Async vision detection error:', err);
       } finally {
         this.isVisionProcessing = false;
       }
     }, 0);
+  }
+
+  /**
+   * Computes object-fit: cover scale & center-crop offsets from video dimensions vs canvas size.
+   */
+  private computeCoverTransform(
+    canvasWidth: number,
+    canvasHeight: number
+  ): { scaleX: number; scaleY: number; offsetX: number; offsetY: number } {
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (vw <= 0 || vh <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
+      return { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
+    }
+    const videoAspect = vw / vh;
+    const canvasAspect = canvasWidth / canvasHeight;
+    let scaleX = 1;
+    let scaleY = 1;
+    if (videoAspect > canvasAspect) {
+      scaleX = videoAspect / canvasAspect;
+    } else {
+      scaleY = canvasAspect / videoAspect;
+    }
+    return {
+      scaleX,
+      scaleY,
+      offsetX: (1 - scaleX) * 0.5,
+      offsetY: (1 - scaleY) * 0.5,
+    };
+  }
+
+  private mapHandsToCanvas(hands: HandLandmarks[]): HandLandmarks[] {
+    const { scaleX, scaleY, offsetX, offsetY } = this.computeCoverTransform(
+      this.canvas.width,
+      this.canvas.height
+    );
+    if (scaleX === 1 && scaleY === 1) return hands;
+    return hands.map((hand) =>
+      hand.map((lm) => ({
+        x: lm.x * scaleX + offsetX,
+        y: lm.y * scaleY + offsetY,
+        z: lm.z,
+        visibility: lm.visibility,
+      }))
+    );
+  }
+
+  private mapFaceToCanvas(face: FaceData | null): FaceData | null {
+    if (!face) return null;
+    const { scaleX, scaleY, offsetX, offsetY } = this.computeCoverTransform(
+      this.canvas.width,
+      this.canvas.height
+    );
+    if (scaleX === 1 && scaleY === 1) return face;
+    return {
+      ...face,
+      landmarks: face.landmarks.map((lm) => ({
+        x: lm.x * scaleX + offsetX,
+        y: lm.y * scaleY + offsetY,
+        z: lm.z,
+        visibility: lm.visibility,
+      })),
+    };
   }
 
   private render2dBackground(width: number, height: number, domain: DomainId, time: number): void {

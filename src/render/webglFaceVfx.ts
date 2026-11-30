@@ -40,16 +40,25 @@ uniform int uDomainId;
 uniform float uTransformProgress;
 uniform float uTime;
 uniform vec3 uAccentColor;
+uniform vec2 uCoverScale;
+uniform vec2 uCoverOffset;
+uniform bool uHasMask;
 
 out vec4 fragColor;
 
 void main() {
+  // vScreenUv is top-down [0..1] in mirrored, cover-cropped canvas space.
+  // Convert to uWebcam UV (Y-flipped on upload, unmirrored, uncropped):
+  vec2 mirroredScreen = vec2(1.0 - vScreenUv.x, 1.0 - vScreenUv.y);
+  vec2 webcamUv = clamp((mirroredScreen - uCoverOffset) / max(uCoverScale, vec2(0.001)), 0.0, 1.0);
+  vec2 hairUv = vec2(webcamUv.x, 1.0 - webcamUv.y);
+
   // Sample webcam base color at this face vertex
-  vec4 webcamColor = texture(uWebcam, vScreenUv);
+  vec4 webcamColor = texture(uWebcam, webcamUv);
   float lum = dot(webcamColor.rgb, vec3(0.299, 0.587, 0.114));
 
-  // Sample real hair mask
-  float hair = texture(uHairMask, vScreenUv).r;
+  // Sample real hair mask (if segmentation enabled)
+  float hair = uHasMask ? texture(uHairMask, hairUv).r : 0.0;
   // Scars and forehead tattoos naturally tuck behind real hair strands
   float skinVisibility = clamp(1.0 - hair * 1.8, 0.0, 1.0);
 
@@ -146,6 +155,7 @@ in vec2 vUv;
 uniform vec2 uIrisCenter;   // Screen normalized center [0..1]
 uniform float uIrisRadius;  // Screen normalized radius
 uniform vec2 uScreenSize;
+uniform vec2 uEyelid[6];    // 6-point eyelid loop in iris-local coords
 uniform int uDomainId;
 uniform float uBlink;       // 0.0 = open, 1.0 = closed
 uniform float uTransformProgress;
@@ -156,11 +166,11 @@ uniform bool uIsLeftEye;
 out vec4 fragColor;
 
 void main() {
-  if (uBlink > 0.8 || uTransformProgress < 0.01) {
+  if (uBlink > 0.85 || uTransformProgress < 0.01) {
     discard;
   }
 
-  // Convert UV to iris-local coordinates [-1..1]
+  // Convert UV to iris-local coordinates [-1..1] where dist=1.0 is the iris edge
   vec2 localCoord = vUv * 2.0 - 1.0;
   float dist = length(localCoord);
 
@@ -168,37 +178,53 @@ void main() {
     discard;
   }
 
-  // Realistic Eyelid Blink Polygon Clipping:
-  // Upper eyelid cast shadow: across the top 22% of the iris (localCoord.y < -0.56)
-  float upperShadow = smoothstep(-0.85, -0.3, localCoord.y);
+  // Strict Eyelid Landmark Polygon Clipping (6-point loop):
+  // Winding-independent signed distance inside the 6-gon so iris vanishes on blink
+  vec2 e0 = uEyelid[1] - uEyelid[0];
+  vec2 e1 = uEyelid[2] - uEyelid[1];
+  float winding = (e0.x * e1.y - e0.y * e1.x) >= 0.0 ? 1.0 : -1.0;
 
-  // Radial crystalline iris fibers
+  float eyelidMask = 1.0;
+  for (int i = 0; i < 6; i++) {
+    int next = (i + 1) % 6;
+    vec2 edge = uEyelid[next] - uEyelid[i];
+    vec2 toPt = localCoord - uEyelid[i];
+    float edgeLen = max(length(edge), 0.0001);
+    float signedDist = winding * (edge.x * toPt.y - edge.y * toPt.x) / edgeLen;
+    eyelidMask = min(eyelidMask, smoothstep(-0.04, 0.04, signedDist));
+  }
+
+  if (eyelidMask < 0.01) {
+    discard;
+  }
+
+  // Radial crystalline iris fibers & radial domain gradient
   float angle = atan(localCoord.y, localCoord.x);
-  float fibers = sin(angle * 28.0 + sin(angle * 9.0) * 2.5) * 0.16 + 0.84;
-  float rings = sin(dist * 24.0) * 0.1 + 0.9;
+  float fibers = sin(angle * 28.0 + sin(angle * 9.0) * 2.5) * 0.14 + 0.86;
+  float radialGrad = mix(1.25, 0.65, smoothstep(0.28, 0.88, dist));
 
-  // Pupil in center (dist < 0.28)
-  float pupil = smoothstep(0.24, 0.30, dist);
+  // Dark pupil in center (dist < 0.28)
+  float pupil = smoothstep(0.25, 0.31, dist);
 
-  // Outer dark limbal ring (dist > 0.88)
-  float limbalRing = 1.0 - smoothstep(0.85, 1.0, dist);
+  // Dark limbal ring at outer iris border (0.82 .. 1.0)
+  float limbalDark = smoothstep(0.82, 0.96, dist);
+  float outerAlpha = 1.0 - smoothstep(0.94, 1.0, dist);
 
   vec3 irisColor = uAccentColor;
 
   if (uDomainId == 1) {
     // GOJO: Crystalline luminous Six Eyes (brilliant cyan/frost)
-    float crystalline = sin(angle * 48.0) * sin(dist * 36.0 - uTime * 2.0) * 0.35 + 0.65;
-    irisColor = mix(vec3(0.05, 0.6, 1.0), vec3(0.65, 0.95, 1.0), crystalline);
-    irisColor *= (1.4 + 0.4 * sin(uTime * 3.0));
+    float crystalline = sin(angle * 48.0) * sin(dist * 36.0 - uTime * 2.0) * 0.3 + 0.7;
+    irisColor = mix(vec3(0.05, 0.6, 1.0), vec3(0.68, 0.96, 1.0), crystalline);
+    irisColor *= (1.35 + 0.3 * sin(uTime * 3.0));
 
   } else if (uDomainId == 2) {
-    // SUKUNA: Crimson sclera-rimmed irises with intense dark slit
+    // SUKUNA: Crimson irises with dark slit pupil
     irisColor = vec3(0.95, 0.08, 0.12) * fibers;
-    float slitPupil = smoothstep(0.12, 0.22, abs(localCoord.x) * 2.2 + abs(localCoord.y) * 0.6);
-    pupil = slitPupil;
+    pupil = smoothstep(0.12, 0.22, abs(localCoord.x) * 2.2 + abs(localCoord.y) * 0.6);
 
   } else if (uDomainId == 6) {
-    // MAHITO: Heterochromatic iris shift (left eye silver-grey, right eye amber-cyan)
+    // MAHITO: Heterochromatic iris shift
     if (uIsLeftEye) {
       irisColor = vec3(0.65, 0.72, 0.82) * fibers;
     } else {
@@ -207,29 +233,28 @@ void main() {
 
   } else if (uDomainId == 4) {
     // HAKARI: Emerald jackpot irises
-    irisColor = vec3(0.1, 0.92, 0.45) * fibers * rings;
+    irisColor = vec3(0.1, 0.92, 0.45) * fibers;
 
   } else if (uDomainId == 8) {
     // YUTA: Violet cursed iris brilliance
     irisColor = vec3(0.72, 0.25, 0.98) * fibers * (1.1 + 0.2 * sin(uTime * 4.0));
 
   } else {
-    irisColor = uAccentColor * fibers * rings;
+    irisColor = uAccentColor * fibers;
   }
 
-  // Combine pupil and limbal ring
-  vec3 finalIris = irisColor * pupil * limbalRing;
+  // Apply radial gradient, dark pupil, and dark limbal ring
+  vec3 finalIris = irisColor * radialGrad;
+  finalIris = mix(finalIris, vec3(0.02, 0.03, 0.05), limbalDark * 0.88);
+  finalIris = mix(vec3(0.02, 0.02, 0.03), finalIris, pupil);
 
-  // Realistic dark upper-eyelid cast shadow (top 22% of iris)
-  finalIris *= mix(0.24, 1.0, upperShadow);
+  // Crisp white catchlight dot
+  vec2 catchlightPos = vec2(0.24, -0.28);
+  float catchlight = 1.0 - smoothstep(0.03, 0.10, length(localCoord - catchlightPos));
+  finalIris += vec3(1.0) * catchlight * 1.8;
 
-  // Crisp specular catchlight matching Domain accent light
-  vec2 catchlightPos = vec2(0.26, -0.32);
-  float catchlight = 1.0 - smoothstep(0.02, 0.09, length(localCoord - catchlightPos));
-  finalIris += vec3(1.0) * catchlight * 2.2;
-
-  // Blink blendshape fade
-  float blinkAlpha = (1.0 - smoothstep(0.4, 0.8, uBlink)) * uTransformProgress;
+  // Blink blendshape fade + strict eyelid polygon clip
+  float blinkAlpha = (1.0 - smoothstep(0.45, 0.85, uBlink)) * uTransformProgress * eyelidMask * outerAlpha;
 
   fragColor = vec4(finalIris, blinkAlpha * 0.95);
 }
@@ -690,7 +715,10 @@ export class WebGLFaceVfxRenderer {
     activeDomain: DomainId,
     transformProgress: number,
     time: number,
-    faceData: FaceData | null
+    faceData: FaceData | null,
+    coverScale: [number, number] = [1, 1],
+    coverOffset: [number, number] = [0, 0],
+    hasMask = true
   ): void {
     if (!faceData || !faceData.landmarks || faceData.landmarks.length < 468 || transformProgress <= 0.01) {
       return;
@@ -728,6 +756,9 @@ export class WebGLFaceVfxRenderer {
       gl.uniform1f(gl.getUniformLocation(this.faceProgram, 'uTransformProgress'), transformProgress);
       gl.uniform1f(gl.getUniformLocation(this.faceProgram, 'uTime'), time);
       gl.uniform3f(gl.getUniformLocation(this.faceProgram, 'uAccentColor'), accentRgb[0], accentRgb[1], accentRgb[2]);
+      gl.uniform2f(gl.getUniformLocation(this.faceProgram, 'uCoverScale'), coverScale[0], coverScale[1]);
+      gl.uniform2f(gl.getUniformLocation(this.faceProgram, 'uCoverOffset'), coverOffset[0], coverOffset[1]);
+      gl.uniform1i(gl.getUniformLocation(this.faceProgram, 'uHasMask'), hasMask ? 1 : 0);
 
       gl.bindVertexArray(this.faceVao);
       gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0);
@@ -758,42 +789,55 @@ export class WebGLFaceVfxRenderer {
 
     gl.bindVertexArray(this.eyeVao);
 
-    // Left Eye Iris: center = landmark 473, edge = landmark 474
-    // Right Eye Iris: center = landmark 468, edge = landmark 469
+    // Left Eye Iris: center = landmark 473, edge = landmark 474, eyelid = [362, 385, 387, 263, 373, 380]
+    // Right Eye Iris: center = landmark 468, edge = landmark 469, eyelid = [33, 160, 158, 133, 153, 144]
     const leftCenter = landmarks[473] || landmarks[468];
     const leftEdge = landmarks[474] || landmarks[469];
     const rightCenter = landmarks[468] || landmarks[473];
     const rightEdge = landmarks[469] || landmarks[474];
 
-    const leftRadius = Math.max(0.015, Math.hypot(leftCenter.x - leftEdge.x, leftCenter.y - leftEdge.y));
-    const rightRadius = Math.max(0.015, Math.hypot(rightCenter.x - rightEdge.x, rightCenter.y - rightEdge.y));
+    const leftRadiusPx = Math.max(4, Math.hypot((leftCenter.x - leftEdge.x) * vw, (leftCenter.y - leftEdge.y) * vh));
+    const rightRadiusPx = Math.max(4, Math.hypot((rightCenter.x - rightEdge.x) * vw, (rightCenter.y - rightEdge.y) * vh));
 
     const blinkLeft = faceData.blendshapes['eyeBlinkLeft'] || 0;
     const blinkRight = faceData.blendshapes['eyeBlinkRight'] || 0;
 
+    const leftLoopIndices = [362, 385, 387, 263, 373, 380];
+    const rightLoopIndices = [33, 160, 158, 133, 153, 144];
+
     const eyeList = [
-      { center: leftCenter, radius: leftRadius, blink: blinkLeft, isLeft: true },
-      { center: rightCenter, radius: rightRadius, blink: blinkRight, isLeft: false },
+      { center: leftCenter, radiusPx: leftRadiusPx, blink: blinkLeft, isLeft: true, loop: leftLoopIndices },
+      { center: rightCenter, radiusPx: rightRadiusPx, blink: blinkRight, isLeft: false, loop: rightLoopIndices },
     ];
 
     for (const eye of eyeList) {
-      if (eye.blink > 0.82) continue;
+      if (eye.blink > 0.85) continue;
 
-      // Set viewport strictly over eye bounding box for ultra-fast GPU scissor/fill
+      // Pixel-accurate viewport centered on iris (boxSize = 2 * radiusPx so localCoord [-1..1] = iris radius)
       const eyePx = eye.center.x * vw;
       const eyePy = (1.0 - eye.center.y) * vh;
-      const boxSize = eye.radius * 2.8 * Math.max(vw, vh);
+      const halfBox = eye.radiusPx;
+      const boxSize = halfBox * 2.0;
 
       gl.viewport(
-        Math.floor(eyePx - boxSize * 0.5),
-        Math.floor(eyePy - boxSize * 0.5),
-        Math.floor(boxSize),
-        Math.floor(boxSize)
+        Math.floor(eyePx - halfBox),
+        Math.floor(eyePy - halfBox),
+        Math.ceil(boxSize),
+        Math.ceil(boxSize)
       );
 
+      // Convert 6 eyelid loop landmarks into iris-local [-1..1] coordinates
+      const eyelidLocal = new Float32Array(12);
+      for (let i = 0; i < 6; i++) {
+        const pt = landmarks[eye.loop[i]];
+        eyelidLocal[i * 2] = ((pt.x - eye.center.x) * vw) / halfBox;
+        eyelidLocal[i * 2 + 1] = ((pt.y - eye.center.y) * vh) / halfBox;
+      }
+
       gl.uniform2f(gl.getUniformLocation(this.eyeProgram, 'uIrisCenter'), eye.center.x, eye.center.y);
-      gl.uniform1f(gl.getUniformLocation(this.eyeProgram, 'uIrisRadius'), eye.radius);
+      gl.uniform1f(gl.getUniformLocation(this.eyeProgram, 'uIrisRadius'), eye.radiusPx / Math.max(vw, vh));
       gl.uniform2f(gl.getUniformLocation(this.eyeProgram, 'uScreenSize'), vw, vh);
+      gl.uniform2fv(gl.getUniformLocation(this.eyeProgram, 'uEyelid'), eyelidLocal);
       gl.uniform1i(gl.getUniformLocation(this.eyeProgram, 'uDomainId'), this.getDomainNumericId(activeDomain));
       gl.uniform1f(gl.getUniformLocation(this.eyeProgram, 'uBlink'), eye.blink);
       gl.uniform1f(gl.getUniformLocation(this.eyeProgram, 'uTransformProgress'), transformProgress);

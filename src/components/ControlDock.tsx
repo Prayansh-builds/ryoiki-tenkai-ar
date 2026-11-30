@@ -46,6 +46,7 @@ interface ControlDockProps {
   isMuted: boolean;
   onToggleVoice: () => void;
   voiceEnabled: boolean;
+  voiceSupported: boolean;
   isChantPrimed: boolean;
   lastTranscript: string;
   isClashActive: boolean;
@@ -68,6 +69,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
   isMuted,
   onToggleVoice,
   voiceEnabled,
+  voiceSupported,
   isChantPrimed,
   lastTranscript,
   isClashActive,
@@ -111,9 +113,10 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
   return (
     <div
-      className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center transition-opacity duration-300 select-none ${
+      className={`fixed bottom-0 left-0 right-0 z-40 flex flex-col items-center transition-opacity duration-300 select-none ${
         isDimmed && !isGridOpen ? 'opacity-35 hover:opacity-100' : 'opacity-100'
       }`}
+      style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
     >
       {/* Floating Live Transcript Pill above Dock */}
       {lastTranscript && (
@@ -198,13 +201,14 @@ export const ControlDock: React.FC<ControlDockProps> = ({
       {/* Main Glassmorphic Dock Container */}
       <nav
         aria-label="Main Application Controls"
-        className="flex items-center gap-1.5 p-2 rounded-2xl bg-black/60 backdrop-blur-xl border border-white/10 shadow-2xl"
+        className="flex items-center gap-1.5 p-2 rounded-2xl bg-black/60 backdrop-blur-xl border border-white/10 shadow-2xl overflow-x-auto max-w-[100vw]"
+        style={{ WebkitOverflowScrolling: 'touch' }}
       >
         {/* Domains (13) Popover Button */}
         <button
           type="button"
           onClick={() => setIsGridOpen((prev) => !prev)}
-          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+          className={`flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
             isGridOpen
               ? 'bg-purple-950/60 border-purple-500 text-purple-200'
               : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
@@ -235,32 +239,34 @@ export const ControlDock: React.FC<ControlDockProps> = ({
 
         <div className="h-5 w-px bg-white/15 mx-0.5 shrink-0" />
 
-        {/* Voice Command Button */}
-        <button
-          type="button"
-          onClick={onToggleVoice}
-          className={`relative flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
-            voiceEnabled
-              ? isChantPrimed
-                ? 'bg-rose-950/60 border-rose-500 text-rose-300 animate-pulse'
-                : 'bg-emerald-950/50 border-emerald-500 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.3)]'
-              : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
-          }`}
-          title="Toggle Hands-Free Voice Commands [V]"
-        >
-          {voiceEnabled ? (
-            <Mic className={`w-3.5 h-3.5 ${isChantPrimed ? 'text-rose-400' : 'text-emerald-400'}`} />
-          ) : (
-            <MicOff className="w-3.5 h-3.5" />
-          )}
-          <span className="hidden md:inline">Voice</span>
-        </button>
+        {/* Voice Command Button – hidden on iOS Safari where SpeechRecognition is unsupported */}
+        {voiceSupported && (
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            className={`relative flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
+              voiceEnabled
+                ? isChantPrimed
+                  ? 'bg-rose-950/60 border-rose-500 text-rose-300 animate-pulse'
+                  : 'bg-emerald-950/50 border-emerald-500 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.3)]'
+                : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
+            }`}
+            title="Toggle Hands-Free Voice Commands [V]"
+          >
+            {voiceEnabled ? (
+              <Mic className={`w-3.5 h-3.5 ${isChantPrimed ? 'text-rose-400' : 'text-emerald-400'}`} />
+            ) : (
+              <MicOff className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden md:inline">Voice</span>
+          </button>
+        )}
 
         {/* Black Flash Trigger Button */}
         <button
           type="button"
           onClick={onTriggerBlackFlash}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-rose-950/40 border border-rose-800/60 text-rose-300 hover:bg-rose-900/40 transition-colors"
+          className="flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-950/40 border border-rose-800/60 text-rose-300 hover:bg-rose-900/40 transition-colors min-h-[44px] shrink-0"
           title="Trigger Black Flash [B]"
         >
           <Zap className="w-3.5 h-3.5 text-rose-400" />
@@ -271,7 +277,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onTriggerClash}
-          className={`flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
+          className={`flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
             isClashActive
               ? 'bg-yellow-950/60 border-yellow-500 text-yellow-300 animate-pulse'
               : 'bg-white/5 border-white/10 text-neutral-300 hover:text-white hover:bg-white/10'
@@ -286,7 +292,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onExportManga}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-300 hover:text-white hover:bg-white/10 transition-colors"
+          className="flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-300 hover:text-white hover:bg-white/10 transition-colors min-h-[44px] shrink-0"
           title="Export B&W Manga Freeze-Frame PNG [M]"
         >
           <Download className="w-3.5 h-3.5 text-cyan-400" />
@@ -297,7 +303,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onOpenCustomSignModal}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-300 hover:text-white hover:bg-white/10 transition-colors"
+          className="flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-300 hover:text-white hover:bg-white/10 transition-colors min-h-[44px] shrink-0"
           title="Record Custom Hand Sign"
         >
           <Hand className="w-3.5 h-3.5 text-indigo-400" />
@@ -308,7 +314,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onToggleCinematicQuality}
-          className={`flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
+          className={`flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
             cinematicQuality === 'ULTRA'
               ? 'bg-fuchsia-950/40 border-fuchsia-500/60 text-fuchsia-300 shadow-[0_0_10px_rgba(217,70,239,0.2)]'
               : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
@@ -325,7 +331,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onToggleFaceMorph}
-          className={`flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold border transition-all ${
+          className={`flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold border transition-all min-h-[44px] shrink-0 ${
             faceMorphEnabled
               ? 'bg-sky-950/40 border-sky-500/60 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.2)]'
               : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
@@ -340,7 +346,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={() => onSelectDomain('NONE')}
-          className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
+          className="flex items-center gap-1 px-2.5 py-2.5 rounded-xl text-xs font-semibold bg-white/5 border border-white/10 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-h-[44px] shrink-0"
           title="Dispel Active Domain [0 / Esc]"
         >
           <Wand2 className="w-3.5 h-3.5" />
@@ -353,7 +359,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onToggleMute}
-          className="p-2 rounded-xl bg-white/5 border border-white/10 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
+          className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors min-h-[44px] min-w-[44px] shrink-0"
           title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
         >
           {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-neutral-300" />}
@@ -363,7 +369,7 @@ export const ControlDock: React.FC<ControlDockProps> = ({
         <button
           type="button"
           onClick={onToggleDebugHud}
-          className={`p-2 rounded-xl border transition-colors ${
+          className={`p-2.5 rounded-xl border transition-colors min-h-[44px] min-w-[44px] shrink-0 ${
             showDebugHud
               ? 'bg-purple-950/50 border-purple-500 text-purple-300'
               : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'

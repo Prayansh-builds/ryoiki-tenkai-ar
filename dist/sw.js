@@ -4,7 +4,7 @@
  * Does NOT cache MediaPipe model files (too large) or camera streams.
  */
 
-const CACHE_NAME = 'ryoiki-tenkai-v1';
+const CACHE_NAME = 'rikugan-mobile-v3';
 
 /** Assets to precache on install */
 const PRECACHE_URLS = [

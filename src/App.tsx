@@ -27,7 +27,7 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
   lastTranscript: '',
   latestMatches: [],
   cinematicQuality: 'ULTRA',
-  faceMorphEnabled: true,
+  faceMorphEnabled: false,
   faceData: null,
 };
 
@@ -83,10 +83,24 @@ export const App: React.FC = () => {
     if (!canvas || !video) return;
 
     const resizeCanvas = () => {
-      // Cap renderer/canvas pixelRatio to 1.5 to prevent high-DPI fill-rate lag
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.round(window.innerWidth * dpr);
-      canvas.height = Math.round(window.innerHeight * dpr);
+      // On mobile: lock DPR to 1.0 and cap max canvas dimension at 720px preserving aspect ratio
+      const isMobile =
+        window.innerWidth < 768 ||
+        navigator.maxTouchPoints > 0 ||
+        /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+      const dpr = isMobile ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+      let w = Math.round(window.innerWidth * dpr);
+      let h = Math.round(window.innerHeight * dpr);
+      if (isMobile) {
+        const maxDim = Math.max(w, h);
+        if (maxDim > 720) {
+          const scale = 720 / maxDim;
+          w = Math.round(w * scale);
+          h = Math.round(h * scale);
+        }
+      }
+      canvas.width = w;
+      canvas.height = h;
     };
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
@@ -139,6 +153,15 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
 
+    // Resume AudioContext on first touch/pointer for iOS audio unlock
+    const handleFirstTouch = () => {
+      engineRef.current?.unlockAudio();
+      window.removeEventListener('touchstart', handleFirstTouch, { capture: true });
+      window.removeEventListener('pointerdown', handleFirstTouch, { capture: true });
+    };
+    window.addEventListener('touchstart', handleFirstTouch, { capture: true, passive: true });
+    window.addEventListener('pointerdown', handleFirstTouch, { capture: true, passive: true });
+
     return () => {
       window.removeEventListener('resize', resizeCanvas);
       window.removeEventListener('keydown', handleKeyDown);
@@ -175,7 +198,10 @@ export const App: React.FC = () => {
   const handleEnterRealm = async () => {
     if (engineRef.current) {
       await engineRef.current.unlockAudio();
-      engineRef.current.toggleVoice(); // start listening for hands-free voice commands
+      // Only auto-start voice if SpeechRecognition is supported (not iOS Safari)
+      if (snapshot.voiceSupported) {
+        engineRef.current.toggleVoice();
+      }
     }
     setHasEntered(true);
   };
@@ -245,7 +271,8 @@ export const App: React.FC = () => {
   return (
     <div
       onClick={() => engineRef.current?.unlockAudio()}
-      className="relative w-screen h-screen overflow-hidden bg-[#050508] select-none"
+      className="relative w-screen overflow-hidden bg-[#050508] select-none"
+      style={{ height: '100dvh', paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       {/* Hidden processing video element */}
       <video
@@ -337,6 +364,7 @@ export const App: React.FC = () => {
           isMuted={isMuted}
           onToggleVoice={handleToggleVoice}
           voiceEnabled={snapshot.voiceEnabled}
+          voiceSupported={snapshot.voiceSupported}
           isChantPrimed={snapshot.isChantPrimed}
           lastTranscript={snapshot.lastTranscript}
           isClashActive={snapshot.isClashActive}

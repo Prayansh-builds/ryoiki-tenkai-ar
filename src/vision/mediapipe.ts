@@ -15,6 +15,8 @@ export interface VisionEngineConfig {
   fallbackSegmenterPath?: string;
   faceModelPath?: string;
   maxHands?: number;
+  /** Disables blendshapes and segmentation on mobile to save GPU compute */
+  mobileMode?: boolean;
 }
 
 export interface SegmentationOutput {
@@ -33,6 +35,7 @@ export class MediaPipeVision {
   private isMulticlass = false;
   private delegateUsed: 'GPU' | 'CPU' = 'CPU';
   private isInitialized = false;
+  private mobileMode = false;
 
   constructor(
     private readonly config: VisionEngineConfig = {
@@ -45,17 +48,21 @@ export class MediaPipeVision {
     }
   ) {}
 
-  public async initialize(): Promise<{ delegate: 'GPU' | 'CPU'; isMulticlass: boolean }> {
+  public async initialize(
+    overrideConfig?: Partial<VisionEngineConfig>
+  ): Promise<{ delegate: 'GPU' | 'CPU'; isMulticlass: boolean }> {
     if (this.isInitialized) {
       return { delegate: this.delegateUsed, isMulticlass: this.isMulticlass };
     }
 
-    const wasmPath = this.config.wasmPath || '/wasm';
-    const handModelPath = this.config.handModelPath || '/models/hand_landmarker.task';
-    const multiclassPath = this.config.multiclassSegmenterPath || '/models/selfie_multiclass_256x256.tflite';
-    const fallbackPath = this.config.fallbackSegmenterPath || '/models/selfie_segmenter.tflite';
-    const faceModelPath = this.config.faceModelPath || '/models/face_landmarker.task';
-    const maxHands = this.config.maxHands || 4;
+    const merged = { ...this.config, ...overrideConfig };
+    const wasmPath = merged.wasmPath || '/wasm';
+    const handModelPath = merged.handModelPath || '/models/hand_landmarker.task';
+    const multiclassPath = merged.multiclassSegmenterPath || '/models/selfie_multiclass_256x256.tflite';
+    const fallbackPath = merged.fallbackSegmenterPath || '/models/selfie_segmenter.tflite';
+    const faceModelPath = merged.faceModelPath || '/models/face_landmarker.task';
+    const maxHands = merged.maxHands || 4;
+    this.mobileMode = merged.mobileMode ?? false;
 
     const visionFileset = await FilesetResolver.forVisionTasks(wasmPath);
 
@@ -82,32 +89,34 @@ export class MediaPipeVision {
       this.delegateUsed = 'CPU';
     }
 
-    // 2. Initialize Image Segmenter (Multiclass first, fallback to standard selfie segmenter)
-    try {
-      this.imageSegmenter = await ImageSegmenter.createFromOptions(visionFileset, {
-        baseOptions: {
-          modelAssetPath: multiclassPath,
-          delegate: this.delegateUsed,
-        },
-        runningMode: 'VIDEO',
-        outputConfidenceMasks: true,
-      });
-      this.isMulticlass = true;
-    } catch (multiErr) {
-      console.warn('Multiclass segmenter failed, falling back to selfie_segmenter:', multiErr);
+    // 2. Initialize Image Segmenter (skipped on mobile to save GPU compute)
+    if (!this.mobileMode) {
       try {
         this.imageSegmenter = await ImageSegmenter.createFromOptions(visionFileset, {
           baseOptions: {
-            modelAssetPath: fallbackPath,
+            modelAssetPath: multiclassPath,
             delegate: this.delegateUsed,
           },
           runningMode: 'VIDEO',
           outputConfidenceMasks: true,
         });
-        this.isMulticlass = false;
-      } catch (fallbackErr) {
-        console.warn('Fallback segmenter also failed:', fallbackErr);
-        this.imageSegmenter = null;
+        this.isMulticlass = true;
+      } catch (multiErr) {
+        console.warn('Multiclass segmenter failed, falling back to selfie_segmenter:', multiErr);
+        try {
+          this.imageSegmenter = await ImageSegmenter.createFromOptions(visionFileset, {
+            baseOptions: {
+              modelAssetPath: fallbackPath,
+              delegate: this.delegateUsed,
+            },
+            runningMode: 'VIDEO',
+            outputConfidenceMasks: true,
+          });
+          this.isMulticlass = false;
+        } catch (fallbackErr) {
+          console.warn('Fallback segmenter also failed:', fallbackErr);
+          this.imageSegmenter = null;
+        }
       }
     }
 
@@ -120,7 +129,7 @@ export class MediaPipeVision {
         },
         runningMode: 'VIDEO',
         numFaces: 1,
-        outputFaceBlendshapes: true,
+        outputFaceBlendshapes: !this.mobileMode,
         outputFacialTransformationMatrixes: true,
       });
     } catch (faceErr) {
@@ -133,7 +142,7 @@ export class MediaPipeVision {
           },
           runningMode: 'VIDEO',
           numFaces: 1,
-          outputFaceBlendshapes: true,
+          outputFaceBlendshapes: !this.mobileMode,
           outputFacialTransformationMatrixes: true,
         });
       } catch (cpuFaceErr) {

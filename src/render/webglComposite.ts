@@ -31,6 +31,8 @@ uniform sampler2D uOverlays;
 
 uniform vec2 uResolution;
 uniform vec2 uHeadOffset;      // (headX, headY) for 3D depth parallax
+uniform vec2 uCoverScale;      // object-fit: cover scale (scaleX, scaleY)
+uniform vec2 uCoverOffset;     // object-fit: cover offset (offsetX, offsetY)
 uniform int uDomainId;
 uniform vec3 uAccentColor;
 uniform float uTransformProgress;
@@ -38,6 +40,7 @@ uniform float uTime;
 uniform bool uIsDomainActive;
 uniform bool uSimulationMode;
 uniform bool uCinematicFxUltra;
+uniform bool uHasMask;
 
 out vec4 fragColor;
 
@@ -45,37 +48,45 @@ void main() {
   vec2 uv = vUv;
   vec2 texel = 1.0 / uResolution;
 
+  // Compute mirrored (facingMode: user) + object-fit: cover webcam UV
+  vec2 mirroredScreenUv = vec2(1.0 - uv.x, uv.y);
+  vec2 webcamUv = clamp((mirroredScreenUv - uCoverOffset) / max(uCoverScale, vec2(0.001)), 0.0, 1.0);
+  // MediaPipe masks are not Y-flipped on upload
+  vec2 maskUv = vec2(webcamUv.x, 1.0 - webcamUv.y);
+
   // 1. 3D Camera Parallax on Domain Background
   // Foreground moves less, deep background shifts with head movement
   vec2 bgUv = uv + uHeadOffset * 0.035;
   bgUv = clamp(bgUv, 0.0, 1.0);
 
   vec4 domainBg = texture(uDomainBg, bgUv);
-  vec4 webcamColor = texture(uWebcam, uv);
+  vec4 webcamColor = texture(uWebcam, webcamUv);
 
   if (!uIsDomainActive) {
-    // Standby mode: mirrored webcam or simulation
+    // Standby mode: mirrored & cover-cropped webcam or simulation
     vec4 baseColor = uSimulationMode ? vec4(0.02, 0.02, 0.03, 1.0) : webcamColor;
+    vec4 faceVfx = texture(uFaceVfx, uv);
+    vec3 withFace = mix(baseColor.rgb, faceVfx.rgb, faceVfx.a);
     vec4 overlay = texture(uOverlays, uv);
-    fragColor = vec4(mix(baseColor.rgb, overlay.rgb, overlay.a), 1.0);
+    fragColor = vec4(mix(withFace, overlay.rgb, overlay.a), 1.0);
     return;
   }
 
   // 2. Edge-Guided Alpha Matting for Razor-Sharp Silhouette
-  float mask = texture(uMask, uv).r;
+  float mask = uHasMask ? texture(uMask, maskUv).r : 1.0;
 
-  if (mask > 0.02 && mask < 0.98) {
-    vec3 cR = texture(uWebcam, uv + vec2(texel.x, 0.0)).rgb;
-    vec3 cL = texture(uWebcam, uv - vec2(texel.x, 0.0)).rgb;
-    vec3 cT = texture(uWebcam, uv + vec2(0.0, texel.y)).rgb;
-    vec3 cB = texture(uWebcam, uv - vec2(0.0, texel.y)).rgb;
+  if (uHasMask && mask > 0.02 && mask < 0.98) {
+    vec3 cR = texture(uWebcam, clamp(webcamUv + vec2(texel.x, 0.0), 0.0, 1.0)).rgb;
+    vec3 cL = texture(uWebcam, clamp(webcamUv - vec2(texel.x, 0.0), 0.0, 1.0)).rgb;
+    vec3 cT = texture(uWebcam, clamp(webcamUv + vec2(0.0, texel.y), 0.0, 1.0)).rgb;
+    vec3 cB = texture(uWebcam, clamp(webcamUv - vec2(0.0, texel.y), 0.0, 1.0)).rgb;
 
     float grad = length(cR - cL) + length(cT - cB);
     mask = smoothstep(0.35 - grad * 0.28, 0.65 + grad * 0.28, mask);
   }
 
   // 3. Multiclass Hair Transformation (Preserving Luminance & Strand Highlights)
-  float hair = texture(uHairMask, uv).r * mask;
+  float hair = uHasMask ? texture(uHairMask, maskUv).r * mask : 0.0;
   float lum = dot(webcamColor.rgb, vec3(0.299, 0.587, 0.114));
   vec3 styledHair = webcamColor.rgb;
 
@@ -134,11 +145,13 @@ void main() {
   }
 
   // 5. Composite User Foreground over Domain Background
-  vec3 composite = mix(domainBg.rgb, userRgb, mask);
+  vec3 composite = uHasMask
+    ? mix(domainBg.rgb, userRgb, mask)
+    : mix(userRgb, domainBg.rgb, 0.38 * uTransformProgress);
 
   // 6. Blend 3D Face VFX & Markings
   vec4 faceVfx = texture(uFaceVfx, uv);
-  composite = mix(composite, faceVfx.rgb, faceVfx.a * mask);
+  composite = mix(composite, faceVfx.rgb, faceVfx.a * (uHasMask ? mask : 1.0));
 
   // 7. Blend 2D Overlays (particles, lightning, charge rings, HUD)
   vec4 overlay = texture(uOverlays, uv);
@@ -622,7 +635,10 @@ export class WebGLCompositeRenderer {
     headY: number,
     isSimulationMode: boolean,
     ultraQuality: boolean,
-    dt: number
+    dt: number,
+    coverScale: [number, number] = [1, 1],
+    coverOffset: [number, number] = [0, 0],
+    hasMask = true
   ): void {
     const gl = this.gl;
     const isDomainActive = activeDomain !== 'NONE';
@@ -670,6 +686,8 @@ export class WebGLCompositeRenderer {
 
       gl.uniform2f(gl.getUniformLocation(this.compositeProg, 'uResolution'), targetW, targetH);
       gl.uniform2f(gl.getUniformLocation(this.compositeProg, 'uHeadOffset'), headX, headY);
+      gl.uniform2f(gl.getUniformLocation(this.compositeProg, 'uCoverScale'), coverScale[0], coverScale[1]);
+      gl.uniform2f(gl.getUniformLocation(this.compositeProg, 'uCoverOffset'), coverOffset[0], coverOffset[1]);
       gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uDomainId'), this.getDomainNumericId(activeDomain));
       gl.uniform3f(gl.getUniformLocation(this.compositeProg, 'uAccentColor'), accentRgb[0], accentRgb[1], accentRgb[2]);
       gl.uniform1f(gl.getUniformLocation(this.compositeProg, 'uTransformProgress'), transformProgress);
@@ -677,6 +695,7 @@ export class WebGLCompositeRenderer {
       gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uIsDomainActive'), isDomainActive ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uSimulationMode'), isSimulationMode ? 1 : 0);
       gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uCinematicFxUltra'), ultraQuality ? 1 : 0);
+      gl.uniform1i(gl.getUniformLocation(this.compositeProg, 'uHasMask'), hasMask ? 1 : 0);
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
